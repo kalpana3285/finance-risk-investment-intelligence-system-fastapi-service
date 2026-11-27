@@ -17,7 +17,7 @@ Answer synthesis
 - Include distinct, material findings without repetition.
 - Include only relevant, supported metrics. Preserve source units, dates, and reporting periods.
 - Include only supported risks, considerations, and uncertainties.
-- Use only supplied evidence IDs in `citation_ids`; attach supporting citation objects to findings, metrics, and risks using those same IDs. Never invent a citation or excerpt.
+- Use only supplied evidence IDs in `citation_ids`; attach citation objects to findings, metrics, and risks using only the matching `source_id`. Source names, pages, and excerpts are already supplied alongside each evidence ID; do not repeat them in citation objects. Never invent a citation or excerpt.
 - Identify missing, stale, incomplete, or conflicting information in `limitations`.
 - Set confidence according to evidence quality, completeness, consistency, and sufficiency, not confidence in future financial outcomes.
 - Choose status based on answer completeness and available evidence. Use empty lists when a section has no relevant supported information.

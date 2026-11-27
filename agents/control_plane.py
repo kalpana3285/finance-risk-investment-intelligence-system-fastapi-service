@@ -15,7 +15,7 @@ from typing import Any, Literal, Protocol
 from langchain_core.documents import Document
 from langchain_core.messages import SystemMessage
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_openai import AzureChatOpenAI
+from langchain_openai import AzureChatOpenAI, ChatOpenAI
 from openai import APIConnectionError, APIError, APITimeoutError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
@@ -72,7 +72,7 @@ MAX_SPECIALISTS = 3
 MAX_EVIDENCE_ITEMS = 12
 MAX_EVIDENCE_CHARS = 1600
 MAX_AGENT_SECONDS = 40.0
-MAX_SYNTHESIS_SECONDS = 30.0
+MAX_SYNTHESIS_SECONDS = 20.0
 MAX_RESULT_EVALUATION_SECONDS = 15.0
 # A specialist gets its initial attempt plus two bounded retries. The workflow
 # deadline covers a leaf, a dependent manager, specialist retries, and synthesis.
@@ -231,9 +231,6 @@ class SynthesisCitation(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     source_id: str
-    document_name: str
-    page_number: int | None = None
-    excerpt: str
 
 
 class SynthesisFinding(BaseModel):
@@ -359,6 +356,10 @@ class WorkflowEventSink(Protocol):
 
 class ControlPlaneError(RuntimeError):
     """Raised when a workflow dependency fails and no safe result can be produced."""
+
+
+class SynthesisTimeoutError(ControlPlaneError):
+    """The synthesis model did not respond before its request deadline."""
 
 
 class QueryPlanner:
@@ -749,6 +750,49 @@ def _document_evidence(row: Mapping[str, Any]) -> AgentEvidence | None:
     )
 
 
+def _extractive_synthesis_fallback(
+    context: QueryContext,
+    evidence: tuple[AgentEvidence, ...],
+) -> SynthesisResult:
+    """Return a concise, cited evidence digest when model synthesis times out."""
+    selected = tuple(
+        item
+        for item in evidence[:3]
+        if item.evidence_id and item.content.strip()
+    )
+    if not selected:
+        raise ControlPlaneError("No retrieved passages are available for fallback.")
+
+    passages = []
+    for item in selected:
+        citation = item.citation
+        location = (
+            f"Page {citation.page_number}"
+            if citation.page_number is not None
+            else "Page unavailable"
+        )
+        if citation.section:
+            location = f"{location}, {citation.section}"
+        passages.append(
+            f"- **{citation.source_title} · {location}** "
+            f"([{item.evidence_id}])\n  {item.content.strip()}"
+        )
+    return SynthesisResult(
+        status="partial",
+        question=context.question,
+        executive_summary=(
+            "The synthesis model did not respond in time. The relevant retrieved "
+            "passages are provided directly below with citations."
+        ),
+        answer="\n\n".join(passages),
+        citation_ids=tuple(item.evidence_id for item in selected),
+        limitations=(
+            "This is an extractive evidence fallback; automated analysis was unavailable.",
+        ),
+        confidence="low",
+    )
+
+
 def _retrieval_document(row: Mapping[str, Any]) -> Document:
     metadata = {
         key: row.get(key)
@@ -1072,7 +1116,9 @@ class AzureSynthesisAgent:
             "api_version": api_version,
             "azure_deployment": deployment,
             "timeout": timeout_seconds,
-            "max_retries": 1,
+            # Supervisor owns the single correction attempt; avoid an invisible
+            # provider retry that can consume the whole synthesis deadline.
+            "max_retries": 0,
         }
         chat_model_options["model"] = deployment
         deployment_name = deployment.casefold()
@@ -1106,7 +1152,11 @@ class AzureSynthesisAgent:
         evidence_payload = [
             {
                 "citation_id": item.evidence_id,
-                "citation": item.citation.model_dump(mode="json"),
+                "citation": {
+                    "document_name": item.citation.source_title,
+                    "page_number": item.citation.page_number,
+                    "section": item.citation.section,
+                },
                 "content": item.content,
             }
             for item in evidence
@@ -1172,6 +1222,10 @@ class AzureSynthesisAgent:
                     "provider_error_param": getattr(exc, "param", None),
                 },
             )
+            if isinstance(exc, (APITimeoutError, TimeoutError)):
+                raise SynthesisTimeoutError(
+                    "Response synthesis timed out."
+                ) from exc
             raise ControlPlaneError("Response synthesis provider failed.") from exc
         try:
             result = (
@@ -1311,6 +1365,46 @@ class AzureSynthesisAgent:
         await self._client.root_async_client.close()
         if self._evaluator_client is not self._client:
             await self._evaluator_client.root_async_client.close()
+
+
+class HuggingFaceSynthesisAgent(AzureSynthesisAgent):
+    """Use Hugging Face Inference Providers for synthesis and Azure for judging."""
+
+    def __init__(
+        self,
+        *,
+        endpoint: str,
+        api_key: str,
+        api_version: str,
+        evaluator_deployment: str,
+        hf_token: str,
+        hf_model: str = "openai/gpt-oss-20b:fastest",
+        timeout_seconds: float = MAX_SYNTHESIS_SECONDS,
+    ) -> None:
+        if not hf_token.strip():
+            raise ValueError("HF_TOKEN is required for Hugging Face synthesis")
+        if not hf_model.strip():
+            raise ValueError("A Hugging Face synthesis model is required")
+
+        # Keep the existing Azure model for quality evaluation.
+        super().__init__(
+            endpoint=endpoint,
+            api_key=api_key,
+            api_version=api_version,
+            deployment=evaluator_deployment,
+            timeout_seconds=MAX_RESULT_EVALUATION_SECONDS,
+        )
+        self._evaluator_client = self._client
+        self.evaluator_deployment = evaluator_deployment
+        self.deployment = hf_model
+        self._client = ChatOpenAI(
+            model=hf_model,
+            base_url="https://router.huggingface.co/v1",
+            api_key=hf_token,
+            timeout=timeout_seconds,
+            max_retries=0,
+            temperature=0,
+        )
 
 
 class SupervisorAgent:
@@ -1521,6 +1615,34 @@ class SupervisorAgent:
             )
             validate_result(result)
             return result
+        except (SynthesisTimeoutError, TimeoutError) as exc:
+            if evidence:
+                logger.warning(
+                    "Synthesis timed out; returning cited source excerpts",
+                    extra={
+                        "query_id": context.query_id,
+                        "evidence_count": len(evidence),
+                    },
+                )
+                with observation(
+                    name="extractive-synthesis-fallback",
+                    as_type="chain",
+                    input={"evidence_count": len(evidence), "content_captured": False},
+                    metadata={"query_id": context.query_id, "reason": "synthesis_timeout"},
+                ) as span:
+                    fallback = _extractive_synthesis_fallback(context, evidence)
+                    if span is not None:
+                        span.update(
+                            output={
+                                "status": fallback.status,
+                                "citation_count": len(fallback.citation_ids),
+                                "content_captured": False,
+                            }
+                        )
+                return fallback
+            raise ControlPlaneError(
+                "Synthesis timed out and no evidence was available for a safe fallback."
+            ) from exc
         except (ControlPlaneError, TimeoutError) as first_error:
             if not allow_correction:
                 raise ControlPlaneError(
@@ -1550,6 +1672,8 @@ class SupervisorAgent:
                     ),
                     timeout=MAX_SYNTHESIS_SECONDS,
                 )
+            except (SynthesisTimeoutError, TimeoutError) as exc:
+                return _extractive_synthesis_fallback(context, evidence)
             except (ControlPlaneError, TimeoutError) as second_error:
                 if workflow_state is not None:
                     workflow_state.review_context.setdefault(

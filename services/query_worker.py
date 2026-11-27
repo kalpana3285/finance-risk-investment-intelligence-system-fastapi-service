@@ -394,6 +394,8 @@ class QueryWorker:
         if (
             self.result_evaluator is None
             or not (result.answer or result.clarification_question)
+            or "This is an extractive evidence fallback; automated analysis was unavailable."
+            in result.limitations
         ):
             return None, False
 

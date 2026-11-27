@@ -44,9 +44,20 @@ directory so the local SQLite URL and `.env` file resolve predictably.
    `AzureChatOpenAI.ainvoke`, requests JSON output, and validates returned
    citations against the retrieved evidence. Query text and retrieved evidence
    are sent to the configured Azure OpenAI endpoint. Optionally set
+   `AZURE_OPENAI_SYNTHESIS_DEPLOYMENT` to a separately deployed, lower-latency
+   chat model that supports structured outputs (for example, a `gpt-5-nano`
+   deployment). If unset, synthesis uses `AZURE_OPENAI_LLM_DEPLOYMENT`. The
+   quality evaluator continues to use `AZURE_OPENAI_JUDGE_DEPLOYMENT` or the
+   regular LLM deployment. Optionally set
    `AZURE_OPENAI_JUDGE_DEPLOYMENT` to a separate, strong chat deployment (for
    example, GPT-4.1 or GPT-4o) that supports JSON output; the live and offline
    judge calls use it, falling back to `AZURE_OPENAI_LLM_DEPLOYMENT` when unset.
+   To use Hugging Face for synthesis, set `FRIIS_SYNTHESIS_PROVIDER=huggingface`
+   and provide `HF_TOKEN` with Inference Providers access. The default model is
+   `openai/gpt-oss-20b:fastest` via the Hugging Face OpenAI-compatible router;
+   override it with `HF_SYNTHESIS_MODEL` if needed. Azure remains responsible
+   for embeddings and quality evaluation. Keep `HF_TOKEN` in the backend
+   environment only, never in frontend settings.
    The versioned evaluator prompts score faithfulness, correctness, answer
    relevance, usefulness, and context precision. Risk-classification accuracy
    is an exact comparison with the golden label, not a judge self-assessment.

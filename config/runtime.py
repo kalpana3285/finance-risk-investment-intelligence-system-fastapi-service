@@ -23,7 +23,11 @@ class RuntimeSettings:
     azure_openai_api_version: str = ""
     azure_openai_embedding_deployment: str = ""
     azure_openai_llm_deployment: str = ""
+    azure_openai_synthesis_deployment: str = ""
     azure_openai_judge_deployment: str = ""
+    synthesis_provider: str = "azure"
+    hf_token: str = ""
+    hf_synthesis_model: str = "openai/gpt-oss-20b:fastest"
     documents_root: Path = Path("Documents")
     embedding_dimensions: int = 1536
     ingestion_worker_enabled: bool = False
@@ -59,6 +63,13 @@ class RuntimeSettings:
         }
         ingestion_worker_enabled = _boolean("FRIIS_INGESTION_WORKER_ENABLED")
         query_worker_enabled = _boolean("FRIIS_QUERY_WORKER_ENABLED")
+        synthesis_provider = (
+            os.getenv("FRIIS_SYNTHESIS_PROVIDER", "azure").strip().lower()
+        )
+        if synthesis_provider not in {"azure", "huggingface"}:
+            raise RuntimeError(
+                "FRIIS_SYNTHESIS_PROVIDER must be 'azure' or 'huggingface'"
+            )
         embedding_settings = {
             "AZURE_OPENAI_ENDPOINT": os.getenv("AZURE_OPENAI_ENDPOINT"),
             "AZURE_OPENAI_API_KEY": os.getenv("AZURE_OPENAI_API_KEY"),
@@ -74,6 +85,8 @@ class RuntimeSettings:
             required["AZURE_OPENAI_LLM_DEPLOYMENT"] = os.getenv(
                 "AZURE_OPENAI_LLM_DEPLOYMENT"
             )
+            if synthesis_provider == "huggingface":
+                required["HF_TOKEN"] = os.getenv("HF_TOKEN")
         missing = [name for name, value in required.items() if not value]
         if missing:
             raise RuntimeError(
@@ -107,9 +120,19 @@ class RuntimeSettings:
             azure_openai_llm_deployment=(
                 os.getenv("AZURE_OPENAI_LLM_DEPLOYMENT") or ""
             ),
+            azure_openai_synthesis_deployment=(
+                os.getenv("AZURE_OPENAI_SYNTHESIS_DEPLOYMENT")
+                or os.getenv("AZURE_OPENAI_LLM_DEPLOYMENT")
+                or ""
+            ),
             azure_openai_judge_deployment=(
                 os.getenv("AZURE_OPENAI_JUDGE_DEPLOYMENT") or ""
             ),
+            synthesis_provider=synthesis_provider,
+            hf_token=os.getenv("HF_TOKEN", "").strip(),
+            hf_synthesis_model=os.getenv(
+                "HF_SYNTHESIS_MODEL", "openai/gpt-oss-20b:fastest"
+            ).strip(),
             documents_root=(
                 project_root / os.getenv("FRIIS_DOCUMENTS_ROOT", "Documents")
             ).resolve(),

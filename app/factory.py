@@ -17,6 +17,7 @@ from sqlalchemy.engine import make_url
 
 from agents.control_plane import (
     AzureSynthesisAgent,
+    HuggingFaceSynthesisAgent,
     DocumentRetrievalAgent,
     PortfolioMarketAnalystAgent,
     RiskPolicyAnalystAgent,
@@ -407,13 +408,27 @@ def create_runtime_app(
     query_worker = None
     synthesis_client = None
     if runtime.query_worker_enabled:
-        synthesizer = AzureSynthesisAgent(
-            endpoint=runtime.azure_openai_endpoint,
-            api_key=runtime.azure_openai_api_key,
-            api_version=runtime.azure_openai_api_version,
-            deployment=runtime.azure_openai_llm_deployment,
-            evaluator_deployment=runtime.azure_openai_judge_deployment or None,
+        evaluator_deployment = (
+            runtime.azure_openai_judge_deployment
+            or runtime.azure_openai_llm_deployment
         )
+        if runtime.synthesis_provider == "huggingface":
+            synthesizer = HuggingFaceSynthesisAgent(
+                endpoint=runtime.azure_openai_endpoint,
+                api_key=runtime.azure_openai_api_key,
+                api_version=runtime.azure_openai_api_version,
+                evaluator_deployment=evaluator_deployment,
+                hf_token=runtime.hf_token,
+                hf_model=runtime.hf_synthesis_model,
+            )
+        else:
+            synthesizer = AzureSynthesisAgent(
+                endpoint=runtime.azure_openai_endpoint,
+                api_key=runtime.azure_openai_api_key,
+                api_version=runtime.azure_openai_api_version,
+                deployment=runtime.azure_openai_synthesis_deployment,
+                evaluator_deployment=evaluator_deployment,
+            )
         synthesis_client = synthesizer
         document_agent = DocumentRetrievalAgent(
             engine,
