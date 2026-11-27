@@ -71,6 +71,7 @@ class WorkflowGraphState(TypedDict, total=False):
     attempted_steps: list[str]
     synthesis: object
     synthesis_error: str | None
+    review_context: dict
     result: OrchestrationResult
 
 
@@ -629,6 +630,7 @@ def compile_workflow(supervisor: SupervisorAgent):
             correction_used=state.get("correction_used", False),
             correction_target=state.get("correction_target"),
             task_attempts=dict(state.get("task_attempts", {})),
+            review_context=dict(state.get("review_context", {})),
         )
         try:
             synthesis = await supervisor._synthesize(
@@ -643,6 +645,7 @@ def compile_workflow(supervisor: SupervisorAgent):
                 "synthesis_error": str(exc),
                 "correction_used": correction_state.correction_used,
                 "correction_target": correction_state.correction_target,
+                "review_context": correction_state.review_context,
             }
         await supervisor._emit(
             "synthesis_completed",
@@ -659,6 +662,7 @@ def compile_workflow(supervisor: SupervisorAgent):
             "synthesis_error": None,
             "correction_used": correction_state.correction_used,
             "correction_target": correction_state.correction_target,
+            "review_context": correction_state.review_context,
         }
 
     def route_synthesis(state: WorkflowGraphState) -> str:
@@ -683,6 +687,7 @@ def compile_workflow(supervisor: SupervisorAgent):
                 attempted=attempted,
                 data_gaps=state.get("data_gaps", [])
                 + [state.get("synthesis_error", "Synthesis failed.")],
+                review_context=state.get("review_context", {}),
             ),
         }
 
@@ -691,6 +696,33 @@ def compile_workflow(supervisor: SupervisorAgent):
         runtime: Runtime[QueryContext],
     ) -> dict:
         synthesis = state["synthesis"]
+        if synthesis.status == "requires_human_review":
+            phase = await transition(
+                state, WorkflowPhase.ESCALATED, runtime.context.query_id
+            )
+            return {
+                "phase": phase,
+                "result": supervisor._escalate(
+                    "Synthesis explicitly requested human review.",
+                    evidence=state.get("evidence", ()),
+                    attempted=state.get("attempted_steps", [])
+                    + ["Synthesize answer", "Validate citations"],
+                    data_gaps=state.get("data_gaps", []),
+                    review_context={
+                        "initial_answer": synthesis.model_dump(mode="json"),
+                        "corrected_answer": None,
+                        "quality_scores": {},
+                        "faithfulness_score_before_correction": None,
+                        "faithfulness_score_after_correction": None,
+                        "unsupported_claims": [],
+                        "citation_validation_errors": [],
+                        "correction_explanation": None,
+                        "failed_verification_criteria": [
+                            "Synthesis status requires human review."
+                        ],
+                    },
+                ),
+            }
         if not synthesis.citation_ids:
             phase = await transition(
                 state, WorkflowPhase.ESCALATED, runtime.context.query_id

@@ -845,6 +845,7 @@ def _escalation_detail(row: dict[str, Any]) -> EscalationDetailResponse:
         attempted_steps=row["attempted_steps"] or [],
         data_gaps=row["data_gaps"] or [],
         requested_review=row["requested_review"],
+        review_context=row.get("review_context") or {},
         session_id=row.get("session_id"),
         answer=row.get("answer"),
         citations=[

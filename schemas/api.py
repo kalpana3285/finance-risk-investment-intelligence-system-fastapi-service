@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -219,6 +219,7 @@ class EscalationDetailResponse(EscalationSummary):
     attempted_steps: list[str] = Field(default_factory=list)
     data_gaps: list[str] = Field(default_factory=list)
     requested_review: NonEmptyText
+    review_context: dict[str, Any] = Field(default_factory=dict)
     session_id: ResourceId | None = None
     answer: str | None = None
     citations: list[Citation] = Field(default_factory=list)

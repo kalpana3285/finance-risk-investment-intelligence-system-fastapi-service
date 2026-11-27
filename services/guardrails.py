@@ -127,6 +127,18 @@ class GuardrailsValidator:
         )
         escalation = result.escalation
         if escalation is not None:
+            def sanitize_review_value(value):
+                if isinstance(value, str):
+                    return sanitize(value) or ""
+                if isinstance(value, list):
+                    return [sanitize_review_value(item) for item in value]
+                if isinstance(value, dict):
+                    return {
+                        sanitize(str(key)) or "": sanitize_review_value(item)
+                        for key, item in value.items()
+                    }
+                return value
+
             escalation = escalation.model_copy(
                 update={
                     "reason": sanitize(escalation.reason) or "",
@@ -146,6 +158,7 @@ class GuardrailsValidator:
                         sanitize(gap) or "" for gap in escalation.data_gaps
                     ),
                     "requested_review": sanitize(escalation.requested_review) or "",
+                    "review_context": sanitize_review_value(escalation.review_context),
                 }
             )
 

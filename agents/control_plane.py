@@ -224,6 +224,7 @@ class SynthesisCorrectionState:
     correction_used: bool = False
     correction_target: str | None = None
     task_attempts: dict[str, int] = field(default_factory=dict)
+    review_context: dict[str, Any] = field(default_factory=dict)
 
 
 class SynthesisCitation(BaseModel):
@@ -289,6 +290,7 @@ class EscalationPacket(BaseModel):
     attempted_steps: tuple[str, ...] = ()
     data_gaps: tuple[str, ...] = ()
     requested_review: str
+    review_context: dict[str, Any] = Field(default_factory=dict)
 
 
 class OrchestrationResult(BaseModel):
@@ -1481,17 +1483,36 @@ class SupervisorAgent:
                 )
                 for citation in item.citations
             }
-            if (
-                result.question != context.question
-                or not result.executive_summary.strip()
-                or not result.answer.strip()
-                or not result.citation_ids
-                or not set(result.citation_ids).issubset(allowed)
-                or not nested_ids.issubset(set(result.citation_ids))
-            ):
-                raise ControlPlaneError(
-                    "Synthesis output failed schema or evidence validation."
-                )
+            failures: list[str] = []
+            if result.question != context.question:
+                failures.append("Synthesis changed the original question.")
+            if not result.executive_summary.strip():
+                failures.append("Executive summary was empty.")
+            if not result.answer.strip():
+                failures.append("Detailed answer was empty.")
+            if not result.citation_ids:
+                failures.append("Synthesis returned no citations.")
+            invalid_ids = set(result.citation_ids) - allowed
+            if invalid_ids:
+                failures.append("Citation IDs were not present in retrieved evidence.")
+            if not nested_ids.issubset(set(result.citation_ids)):
+                failures.append("A finding, metric, or risk cited an ID omitted from the main citation list.")
+            if failures:
+                if workflow_state is not None:
+                    workflow_state.review_context.setdefault(
+                        "initial_answer", result.model_dump(mode="json")
+                    )
+                    workflow_state.review_context.setdefault(
+                        "validation_errors", []
+                    ).extend(failures)
+                    citation_errors = [
+                        failure for failure in failures if "citation" in failure.lower()
+                    ]
+                    workflow_state.review_context.setdefault(
+                        "citation_validation_errors", []
+                    ).extend(citation_errors)
+                    workflow_state.review_context["failed_verification_criteria"] = failures
+                raise ControlPlaneError(" ".join(failures))
 
         try:
             result = await asyncio.wait_for(
@@ -1513,6 +1534,7 @@ class SupervisorAgent:
             if workflow_state is not None:
                 workflow_state.correction_used = True
                 workflow_state.correction_target = "response synthesis"
+                workflow_state.review_context["correction_explanation"] = str(first_error)
             await self._emit(
                 "bounded_reflection",
                 self.name,
@@ -1529,15 +1551,23 @@ class SupervisorAgent:
                     timeout=MAX_SYNTHESIS_SECONDS,
                 )
             except (ControlPlaneError, TimeoutError) as second_error:
+                if workflow_state is not None:
+                    workflow_state.review_context.setdefault(
+                        "validation_errors", []
+                    ).append(str(second_error))
                 raise ControlPlaneError(
                     "Synthesis remained invalid after one correction attempt."
                 ) from second_error
             try:
                 validate_result(result)
             except ControlPlaneError:
+                if workflow_state is not None:
+                    workflow_state.review_context["corrected_answer"] = result.model_dump(mode="json")
                 raise ControlPlaneError(
                     "Synthesis remained invalid after one correction attempt."
                 ) from first_error
+            if workflow_state is not None:
+                workflow_state.review_context["corrected_answer"] = result.model_dump(mode="json")
             return result
 
     async def _emit(
@@ -1631,6 +1661,7 @@ class SupervisorAgent:
         evidence: tuple[AgentEvidence, ...] = (),
         attempted: list[str] | tuple[str, ...] = (),
         data_gaps: list[str] | tuple[str, ...] = (),
+        review_context: dict[str, Any] | None = None,
     ) -> OrchestrationResult:
         handoff = tuple(
             HandoffEvidence(
@@ -1652,6 +1683,7 @@ class SupervisorAgent:
                 "Review the evidence, data limitations, and requested analysis; "
                 "provide human guidance without authorizing a trade or portfolio change."
             ),
+            review_context=review_context or {},
         )
         return OrchestrationResult(
             status=QueryStatus.ESCALATED,

@@ -259,7 +259,7 @@ class QueryWorker:
                             "Sensitive personal information was redacted from query output",
                             extra={"query_id": query["query_id"]},
                         )
-                    quality_scores = await self._evaluate_result_scores(
+                    quality_scores, quality_evaluation_failed = await self._evaluate_result_scores(
                         query_id=query["query_id"],
                         trace_id=trace_id,
                         question=context.question,
@@ -269,6 +269,7 @@ class QueryWorker:
                         self._apply_handoff_thresholds(
                             question=context.question,
                             result=result,
+                            quality_evaluation_failed=quality_evaluation_failed,
                             quality_scores=quality_scores,
                         )
                     )
@@ -307,6 +308,7 @@ class QueryWorker:
                         }
                         if quality_scores is not None:
                             trace_output["quality_scores"] = quality_scores
+                        trace_output["quality_evaluation_failed"] = quality_evaluation_failed
                         trace.update(
                             output=trace_output,
                             metadata={
@@ -388,12 +390,12 @@ class QueryWorker:
         trace_id: str | None,
         question: str,
         result: OrchestrationResult,
-    ) -> dict[str, float] | None:
+    ) -> tuple[dict[str, float] | None, bool]:
         if (
             self.result_evaluator is None
-            or not (result.answer or result.clarification_question or result.escalation)
+            or not (result.answer or result.clarification_question)
         ):
-            return None
+            return None, False
 
         try:
             safe_question = self.guardrails_validator.validate_output(
@@ -408,7 +410,7 @@ class QueryWorker:
                     "error_type": type(exc).__name__,
                 },
             )
-            return None
+            return None, True
 
         score_values = scores.model_dump(exclude_none=True)
         if trace_id is not None and is_tracing_enabled():
@@ -421,7 +423,7 @@ class QueryWorker:
                     "score_source": "runtime_answer_quality",
                 },
             )
-        return score_values
+        return score_values, False
 
     @staticmethod
     def _apply_handoff_thresholds(
@@ -429,8 +431,13 @@ class QueryWorker:
         question: str,
         result: OrchestrationResult,
         quality_scores: dict[str, float] | None,
+        quality_evaluation_failed: bool = False,
     ) -> tuple[OrchestrationResult, str | None, bool]:
         threshold_reasons: list[str] = []
+        if quality_evaluation_failed:
+            threshold_reasons.append(
+                "Automated quality evaluation failed; specialist review is required."
+            )
         if quality_scores is not None:
             has_evidence = bool(
                 result.citations
@@ -455,14 +462,35 @@ class QueryWorker:
 
         if result.escalation is not None:
             reasons = [result.escalation.reason, *threshold_reasons]
+            review_context = dict(result.escalation.review_context)
+            review_context.update(
+                {
+                    "quality_scores": quality_scores or {},
+                    "quality_evaluation_failed": quality_evaluation_failed,
+                    "unsupported_claims": review_context.get("unsupported_claims", []),
+                    "citation_validation_errors": review_context.get(
+                        "citation_validation_errors", []
+                    ),
+                }
+            )
             if threshold_reasons:
+                review_context.setdefault(
+                    "initial_answer",
+                    result.answer_content.model_dump(mode="json")
+                    if result.answer_content is not None
+                    else result.answer,
+                )
+                review_context["failed_verification_criteria"] = threshold_reasons
                 result = result.model_copy(
                     update={
                         "answer": None,
                         "answer_content": None,
                         "clarification_question": None,
                         "escalation": result.escalation.model_copy(
-                            update={"reason": "; ".join(dict.fromkeys(reasons))}
+                            update={
+                                "reason": "; ".join(dict.fromkeys(reasons)),
+                                "review_context": review_context,
+                            }
                         ),
                     }
                 )
@@ -488,12 +516,29 @@ class QueryWorker:
             for citation in result.citations
         )
         reason = "; ".join(dict.fromkeys(threshold_reasons))
+        review_context = {
+            "initial_answer": (
+                result.answer_content.model_dump(mode="json")
+                if result.answer_content is not None
+                else result.answer
+            ),
+            "corrected_answer": None,
+            "quality_scores": quality_scores or {},
+            "quality_evaluation_failed": quality_evaluation_failed,
+            "faithfulness_score_before_correction": None,
+            "faithfulness_score_after_correction": None,
+            "unsupported_claims": [],
+            "citation_validation_errors": [],
+            "correction_explanation": None,
+            "failed_verification_criteria": threshold_reasons,
+        }
         escalation = EscalationPacket(
             reason=reason,
             evidence=evidence,
             attempted_steps=("query_result_quality_evaluation",),
             data_gaps=(),
             requested_review="Review the query and its cited evidence before responding.",
+            review_context=review_context,
         )
         limitation = "Automated quality thresholds were not met; human review is required."
         return (
@@ -706,6 +751,7 @@ class QueryWorker:
                         attempted_steps=list(packet.attempted_steps),
                         data_gaps=list(packet.data_gaps),
                         requested_review=packet.requested_review,
+                        review_context=packet.review_context,
                         created_at=now,
                         updated_at=now,
                     )

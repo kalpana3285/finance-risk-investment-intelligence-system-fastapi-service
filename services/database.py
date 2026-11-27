@@ -153,6 +153,7 @@ escalations = Table(
     Column("attempted_steps", JSON, nullable=False, default=list),
     Column("data_gaps", JSON, nullable=False, default=list),
     Column("requested_review", Text, nullable=False),
+    Column("review_context", JSON, nullable=False, default=dict),
     Column("reviewer_notes", Text),
     Column("outcome", String(64)),
     Column("created_at", DateTime(timezone=True), nullable=False),
