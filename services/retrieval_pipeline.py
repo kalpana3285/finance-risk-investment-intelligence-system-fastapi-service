@@ -20,6 +20,13 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
+class RankedRetrieval:
+    """Multiple query-variant rankings from one retrieval modality."""
+
+    rankings: Sequence[Sequence[Document]]
+
+
+@dataclass(frozen=True)
 class HybridRetrievalResult:
     documents: list[Document]
     semantic_count: int
@@ -69,16 +76,35 @@ class HybridRetrievalPipeline:
         started_at = time.perf_counter()
         ranked = self._parallel.invoke(request)
         semantic = _dedupe_documents(ranked.get("semantic", ()))
-        keyword = _dedupe_documents(ranked.get("keyword", ()))
+        keyword_result = ranked.get("keyword", ())
+        keyword_rankings = (
+            keyword_result.rankings
+            if isinstance(keyword_result, RankedRetrieval)
+            else (keyword_result,)
+        )
+        keyword_rankings = tuple(
+            _dedupe_documents(items) for items in keyword_rankings
+        )
+        keyword = _dedupe_documents(
+            [document for ranking in keyword_rankings for document in ranking]
+        )
         by_id = {
             str(document.metadata["chunk_id"]): document
             for document in (*semantic, *keyword)
             if document.metadata.get("chunk_id")
         }
+        keyword_ids = reciprocal_rank_fusion(
+            [
+                [str(document.metadata["chunk_id"]) for document in ranking]
+                for ranking in keyword_rankings
+            ],
+            top_k=self.candidate_k,
+            rank_constant=self.rank_constant,
+        )
         fused_ids = reciprocal_rank_fusion(
             (
                 [str(document.metadata["chunk_id"]) for document in semantic],
-                [str(document.metadata["chunk_id"]) for document in keyword],
+                keyword_ids,
             ),
             top_k=self.candidate_k,
             rank_constant=self.rank_constant,

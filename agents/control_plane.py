@@ -35,8 +35,13 @@ from services.database import (
     source_documents,
 )
 from services.embeddings import EmbeddingProvider, EmbeddingProviderError
-from services.fusion_retrieval import bm25_rank
-from services.retrieval_pipeline import HybridRetrievalPipeline, Reranker
+from services.fusion_retrieval import bm25_rank_many
+from services.query_expansion import expand_retrieval_query
+from services.retrieval_pipeline import (
+    HybridRetrievalPipeline,
+    RankedRetrieval,
+    Reranker,
+)
 from services.langfuse_tracing import observation
 
 logger = logging.getLogger(__name__)
@@ -75,15 +80,6 @@ MAX_WORKFLOW_SECONDS = 200.0
 MAX_WORKFLOW_CORRECTIONS = 2
 MAX_SPECIALIST_ATTEMPTS = MAX_WORKFLOW_CORRECTIONS + 1
 
-_RETRIEVAL_STOP_WORDS = frozenset(
-    {
-        "a", "an", "and", "are", "about", "can", "do", "does", "for",
-        "from", "how", "i", "in", "is", "it", "me", "my", "of", "on",
-        "or", "please", "show", "tell", "that", "the", "these", "this",
-        "those", "to", "was", "were", "what", "when", "where", "which",
-        "who", "why", "with",
-    }
-)
 _FOLLOWUP_REFERENCE = re.compile(
     r"\b(?:that|those|these|it|them|there|same|above|earlier|previously)\b|"
     r"^\s*(?:and|also|what about|how about)\b",
@@ -569,7 +565,10 @@ class DocumentRetrievalAgent:
                 },
             ) as retrieval_trace:
                 evidence, retrieval_stats = await asyncio.to_thread(
-                    self._retrieve_with_metrics, vectors[0], retrieval_query
+                    self._retrieve_with_metrics,
+                    vectors[0],
+                    retrieval_query,
+                    expand_retrieval_query(retrieval_query)[1:],
                 )
                 if retrieval_trace is not None:
                     page_numbers = sorted(
@@ -622,10 +621,17 @@ class DocumentRetrievalAgent:
         return self._retrieve_with_metrics(vector, query_text)[0]
 
     def _retrieve_with_metrics(
-        self, vector: list[float], query_text: str
+        self,
+        vector: list[float],
+        query_text: str,
+        query_expansions: tuple[str, ...] = (),
     ) -> tuple[list[AgentEvidence], dict[str, int | float]]:
         result = self.retrieval_pipeline.retrieve(
-            {"query": query_text, "vector": vector}
+            {
+                "query": query_text,
+                "query_expansions": query_expansions,
+                "vector": vector,
+            }
         )
         evidence = [
             item
@@ -640,6 +646,7 @@ class DocumentRetrievalAgent:
         stats: dict[str, int | float] = {
             "semantic_candidate_count": result.semantic_count,
             "keyword_candidate_count": result.keyword_count,
+            "query_expansion_count": len(query_expansions),
             "fused_candidate_count": result.fused_count,
             "reranker_used": int(result.reranker_used),
             "reranker_failed": int(result.reranker_failure is not None),
@@ -698,19 +705,25 @@ class DocumentRetrievalAgent:
             ).mappings().all()
         return [_retrieval_document(row) for row in rows]
 
-    def _keyword_retrieve(self, request: dict[str, Any]) -> list[Document]:
+    def _keyword_retrieve(self, request: dict[str, Any]) -> RankedRetrieval:
         statement = self._retrieval_statement()
         with self.engine.connect() as connection:
             rows = connection.execute(
                 statement.order_by(document_chunks.c.chunk_id)
             ).mappings().all()
-        ranked_ids = bm25_rank(
-            request["query"],
+        query_variants = (request["query"], *request.get("query_expansions", ()))
+        ranked_ids = bm25_rank_many(
+            query_variants,
             [(row["chunk_id"], row["chunk_text"]) for row in rows],
             self.retrieval_pipeline.candidate_k,
         )
         rows_by_id = {row["chunk_id"]: row for row in rows}
-        return [_retrieval_document(rows_by_id[item]) for item in ranked_ids]
+        return RankedRetrieval(
+            rankings=tuple(
+                tuple(_retrieval_document(rows_by_id[item]) for item in ranking)
+                for ranking in ranked_ids
+            )
+        )
 
 
 def _document_evidence(row: Mapping[str, Any]) -> AgentEvidence | None:
@@ -753,18 +766,8 @@ def _retrieval_document(row: Mapping[str, Any]) -> Document:
 
 def _focused_retrieval_query(question: str) -> str:
     """Build a deterministic keyword-focused retry from the current question."""
-    terms: list[str] = []
-    seen: set[str] = set()
-    for match in re.finditer(r"[A-Za-z0-9][A-Za-z0-9_-]{1,}", question):
-        term = match.group(0)
-        normalized = term.casefold()
-        if normalized in _RETRIEVAL_STOP_WORDS or normalized in seen:
-            continue
-        seen.add(normalized)
-        terms.append(term)
-        if len(terms) >= 12:
-            break
-    return " ".join(terms) or question
+    variants = expand_retrieval_query(question)
+    return variants[1] if len(variants) > 1 else question
 
 
 class PortfolioMarketAnalystAgent:

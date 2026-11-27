@@ -11,11 +11,22 @@ def bm25_rank(
     documents: Sequence[tuple[str, str]],
     top_k: int,
 ) -> list[str]:
-    """Return chunk IDs ranked by BM25 score, excluding zero-score matches."""
+    """Return one BM25 ranking, excluding zero-score matches."""
+    return bm25_rank_many((query,), documents, top_k)[0]
+
+
+def bm25_rank_many(
+    queries: Sequence[str],
+    documents: Sequence[tuple[str, str]],
+    top_k: int,
+) -> list[list[str]]:
+    """Rank several query variants against one BM25 index."""
     if top_k < 1:
         raise ValueError("top_k must be positive")
-    if not documents:
+    if not queries:
         return []
+    if not documents:
+        return [[] for _ in queries]
 
     nodes = [TextNode(id_=chunk_id, text=text) for chunk_id, text in documents]
     retriever = BM25Retriever.from_defaults(
@@ -23,9 +34,12 @@ def bm25_rank(
         similarity_top_k=min(top_k, len(nodes)),
     )
     return [
-        node.node_id
-        for node in retriever.retrieve(query)
-        if node.score is not None and node.score > 0
+        [
+            node.node_id
+            for node in retriever.retrieve(query)
+            if node.score is not None and node.score > 0
+        ]
+        for query in queries
     ]
 
 
