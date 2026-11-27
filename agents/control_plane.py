@@ -9,8 +9,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from enum import StrEnum
-from typing import Any, Protocol
+from pathlib import Path
+from typing import Any, Literal, Protocol
 
+from langchain_core.documents import Document
+from langchain_core.messages import SystemMessage
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import AzureChatOpenAI
 from openai import APIConnectionError, APIError, APITimeoutError
@@ -19,7 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
-from schemas import Citation, HandoffEvidence, QueryStatus
+from schemas import AnswerContent, Citation, HandoffEvidence, QueryStatus
 from prompts.catalog import get_prompt
 from services.database import (
     asset_risk_logs,
@@ -32,7 +35,8 @@ from services.database import (
     source_documents,
 )
 from services.embeddings import EmbeddingProvider, EmbeddingProviderError
-from services.fusion_retrieval import bm25_rank, reciprocal_rank_fusion
+from services.fusion_retrieval import bm25_rank
+from services.retrieval_pipeline import HybridRetrievalPipeline, Reranker
 from services.langfuse_tracing import observation
 
 logger = logging.getLogger(__name__)
@@ -44,6 +48,11 @@ _SYNTHESIS_PROMPT = ChatPromptTemplate.from_messages(
         for message in _SYNTHESIS_PROMPT_DEFINITION["messages"]
     ]
 )
+_SYNTHESIS_SYSTEM_INSTRUCTIONS = (
+    Path(__file__).resolve().parent.parent
+    / "prompts"
+    / "finance_synthesis_system.txt"
+).read_text(encoding="utf-8")
 _QUERY_RESULT_EVALUATOR_PROMPT_DEFINITION = get_prompt(
     "friis-query-result-evaluator"
 )
@@ -75,6 +84,11 @@ _RETRIEVAL_STOP_WORDS = frozenset(
         "who", "why", "with",
     }
 )
+_FOLLOWUP_REFERENCE = re.compile(
+    r"\b(?:that|those|these|it|them|there|same|above|earlier|previously)\b|"
+    r"^\s*(?:and|also|what about|how about)\b",
+    re.IGNORECASE,
+)
 
 _PORTFOLIO_TERMS = re.compile(
     r"\b(portfolio|holdings?|allocation|exposure|asset mix|risk scores?|"
@@ -89,13 +103,23 @@ _PORTFOLIO_ACCESS_TERMS = re.compile(
     r"\bportfolios?\s+(?:i\s+can\s+access|accessible\s+to\s+me)\b",
     re.IGNORECASE,
 )
-_RISK_TERMS = re.compile(
-    r"\b(risk|policy|compliance|regulat|basel|exposure|breach|limit)\w*\b",
+_STRUCTURED_RISK_TERMS = re.compile(
+    r"\b(?:risk exposures?|risk contributions?|risk scores?|risk ratings?|risk levels?|risk logs?|risk records?|"
+    r"risk assessments?|asset risk|portfolio risk|escalation flags?)\b",
     re.IGNORECASE,
 )
 _CURRENT_MARKET_DATA_TERMS = re.compile(
-    r"\b(latest|current|recorded|indicator|indicators|value|values|data)\b|"
-    r"\bmarket context\b",
+    r"\b(indicators?|today|now|trends?|macro(?:economic)?)\b|"
+    r"\bmarket\s+(?:context|data|values?|indicators?)\b|"
+    r"\b(?:latest|current|recorded|recent)\b.{0,40}\bmarket\b|"
+    r"\bmarket\b.{0,40}\b(?:latest|current|recorded|recent)\b",
+    re.IGNORECASE,
+)
+_UNSUPPORTED_BENCHMARK_COMPARISON = re.compile(
+    r"\b(?:compare|comparison|against|versus|vs\.?)\b.{0,100}"
+    r"\b(?:benchmark|s\s*&\s*p\s*500|s&p\s*500|nasdaq\s*100|index)\b|"
+    r"\b(?:benchmark|s\s*&\s*p\s*500|s&p\s*500|nasdaq\s*100)\b.{0,100}"
+    r"\b(?:compare|comparison|against|versus|vs\.?)\b",
     re.IGNORECASE,
 )
 _DECISION_TERMS = re.compile(
@@ -142,6 +166,8 @@ class QueryPlan(BaseModel):
 
     specialists: tuple[str, ...] = Field(max_length=MAX_SPECIALISTS)
     intent: str = Field(min_length=1, max_length=80)
+    routing_confidence: Literal["low", "medium", "high"] = "high"
+    decision_reason: str = Field(default="", max_length=500)
     clarification_question: str | None = None
     mandatory_escalation_reason: str | None = None
     data_gaps: tuple[str, ...] = ()
@@ -204,12 +230,59 @@ class SynthesisCorrectionState:
     task_attempts: dict[str, int] = field(default_factory=dict)
 
 
-class SynthesisResult(BaseModel):
+class SynthesisCitation(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    source_id: str
+    document_name: str
+    page_number: int | None = None
+    excerpt: str
+
+
+class SynthesisFinding(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    title: str
+    description: str
+    importance: Literal["low", "medium", "high"] = "medium"
+    citations: tuple[SynthesisCitation, ...] = ()
+
+
+class SynthesisMetric(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str
+    value: str
+    unit: str | None = None
+    period: str | None = None
+    description: str | None = None
+    citations: tuple[SynthesisCitation, ...] = ()
+
+
+class SynthesisRisk(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    title: str
+    description: str
+    severity: Literal["low", "moderate", "medium", "high", "critical", "unknown"] = "unknown"
+    citations: tuple[SynthesisCitation, ...] = ()
+
+
+class SynthesisResult(BaseModel):
+    """Typed, evidence-constrained answer returned by the synthesis model."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    status: Literal["success", "partial", "insufficient_data", "requires_human_review"] = "success"
+    question: str = Field(min_length=1, max_length=4000)
+    executive_summary: str = Field(min_length=1, max_length=2000)
     answer: str = Field(min_length=1, max_length=8000)
+    key_findings: tuple[SynthesisFinding, ...] = ()
+    metrics: tuple[SynthesisMetric, ...] = ()
+    risks_and_considerations: tuple[SynthesisRisk, ...] = ()
     citation_ids: tuple[str, ...] = Field(min_length=1, max_length=MAX_EVIDENCE_ITEMS)
     limitations: tuple[str, ...] = ()
+    confidence: Literal["low", "medium", "high", "unknown"] = "unknown"
 
 
 class EscalationPacket(BaseModel):
@@ -227,6 +300,7 @@ class OrchestrationResult(BaseModel):
 
     status: QueryStatus
     answer: str | None = None
+    answer_content: AnswerContent | None = None
     citations: tuple[Citation, ...] = ()
     limitations: tuple[str, ...] = ()
     clarification_question: str | None = None
@@ -242,6 +316,11 @@ class QueryResultQualityScores(BaseModel):
     context_precision: float = Field(ge=0, le=1)
     usefulness: float = Field(ge=0, le=1)
     confidence: float = Field(ge=0, le=1)
+    finding_faithfulness: float | None = Field(default=None, ge=0, le=1)
+    metric_correctness: float | None = Field(default=None, ge=0, le=1)
+    citation_support: float | None = Field(default=None, ge=0, le=1)
+    summary_usefulness: float | None = Field(default=None, ge=0, le=1)
+    task_success: float | None = Field(default=None, ge=0, le=1)
 
 
 @dataclass(frozen=True)
@@ -289,10 +368,16 @@ class QueryPlanner:
 
     def create_plan(self, context: QueryContext) -> QueryPlan:
         question = context.question
+        contextual_question = (
+            context.conversation_context[-1]
+            if context.conversation_context and _FOLLOWUP_REFERENCE.search(question)
+            else ""
+        )
         if _PORTFOLIO_ACCESS_TERMS.search(question):
             return QueryPlan(
                 specialists=(PortfolioMarketAnalystAgent.name,),
                 intent="portfolio_access_listing",
+                decision_reason="The question asks which portfolios the authenticated user can access.",
             )
         if _HUMAN_HANDOFF_REQUEST.search(question):
             return QueryPlan(
@@ -301,6 +386,7 @@ class QueryPlanner:
                 mandatory_escalation_reason=(
                     "The user explicitly requested human assistance."
                 ),
+                decision_reason="The user directly requested a human handoff.",
                 data_gaps=("Human assistance was requested by the user.",),
             )
         if _ADVICE_TERMS.search(question):
@@ -311,6 +397,7 @@ class QueryPlanner:
                     "The request asks for personalized investment advice or an "
                     "action the system is not permitted to provide."
                 ),
+                decision_reason="The question requests personalized or actionable investment guidance.",
                 data_gaps=("Human review is required for this request.",),
             )
         if _UNSUPPORTED_METRICS.search(question):
@@ -321,13 +408,40 @@ class QueryPlanner:
                     "Required validated historical portfolio or benchmark return "
                     "series are not available in the configured dataset."
                 ),
+                decision_reason="The requested historical metric is unsupported by available validated data.",
                 data_gaps=(
                     "Historical return series are not available.",
                     "Benchmark-relative and volatility metrics are unsupported.",
                 ),
             )
-        needs_portfolio = bool(_PORTFOLIO_TERMS.search(question))
-        needs_document = bool(_DOCUMENT_TERMS.search(question))
+        if _UNSUPPORTED_BENCHMARK_COMPARISON.search(question):
+            return QueryPlan(
+                specialists=(),
+                intent="unsupported_benchmark_comparison",
+                decision_reason=(
+                    "The request requires benchmark or index exposure data not "
+                    "available in the configured dataset."
+                ),
+                mandatory_escalation_reason=(
+                    "Validated benchmark exposure data is not available for this comparison."
+                ),
+                data_gaps=(
+                    "Portfolio benchmark exposure and comparable index data are unavailable.",
+                ),
+            )
+        needs_structured_risk = bool(
+            _STRUCTURED_RISK_TERMS.search(question)
+            or _STRUCTURED_RISK_TERMS.search(contextual_question)
+        )
+        needs_portfolio = bool(
+            _PORTFOLIO_TERMS.search(question)
+            or _PORTFOLIO_TERMS.search(contextual_question)
+            or needs_structured_risk
+        )
+        needs_document = bool(
+            _DOCUMENT_TERMS.search(question)
+            or _DOCUMENT_TERMS.search(contextual_question)
+        )
         if needs_portfolio and not needs_document and context.portfolio_id is None:
             return QueryPlan(
                 specialists=(),
@@ -336,30 +450,52 @@ class QueryPlanner:
                     "Which authorized portfolio should I analyze? Please provide "
                     "its portfolio ID."
                 ),
+                routing_confidence="medium",
+                decision_reason="Portfolio-specific analysis was requested without a selected portfolio.",
             )
 
         specialists: list[str] = []
-        needs_market = bool(_CURRENT_MARKET_DATA_TERMS.search(question))
-        if context.portfolio_id is not None or needs_market:
+        needs_market = bool(
+            _CURRENT_MARKET_DATA_TERMS.search(question)
+            or _CURRENT_MARKET_DATA_TERMS.search(contextual_question)
+        )
+        if needs_portfolio or needs_market:
             specialists.append(PortfolioMarketAnalystAgent.name)
         if needs_document or not specialists:
             specialists.append(DocumentRetrievalAgent.name)
-        # The risk-policy specialist only checks structured portfolio risk
-        # records. Policy-only questions without a portfolio belong to RAG.
-        if context.portfolio_id is not None and _RISK_TERMS.search(question):
+        if context.portfolio_id is not None and needs_structured_risk:
             specialists.append(RiskPolicyAnalystAgent.name)
         specialists = list(dict.fromkeys(specialists))[:MAX_SPECIALISTS]
         if len(specialists) > 1:
             intent = "hybrid_market_analysis" if needs_market else "hybrid_risk_policy"
+            decision_reason = (
+                "The question requires independent portfolio/market and document or risk evidence."
+                if needs_market
+                else "The question requires both portfolio data and policy or risk evidence."
+            )
+            routing_confidence: Literal["low", "medium", "high"] = "high"
         elif specialists[0] == PortfolioMarketAnalystAgent.name:
             intent = (
                 "portfolio_analysis"
                 if context.portfolio_id is not None
                 else "market_analysis"
             )
+            decision_reason = (
+                "Portfolio or market indicators are required by the question."
+            )
+            routing_confidence = "high"
         else:
             intent = "document_question"
-        return QueryPlan(specialists=tuple(specialists), intent=intent)
+            decision_reason = (
+                "No structured-data intent matched; use approved document retrieval as the evidence-grounded fallback."
+            )
+            routing_confidence = "low"
+        return QueryPlan(
+            specialists=tuple(specialists),
+            intent=intent,
+            routing_confidence=routing_confidence,
+            decision_reason=decision_reason,
+        )
 
 
 class DocumentRetrievalAgent:
@@ -371,15 +507,28 @@ class DocumentRetrievalAgent:
         embedder: EmbeddingProvider,
         *,
         top_k: int = 6,
+        reranker: Reranker | None = None,
     ) -> None:
         if not 1 <= top_k <= MAX_EVIDENCE_ITEMS:
             raise ValueError(f"top_k must be between 1 and {MAX_EVIDENCE_ITEMS}")
         self.engine = engine
         self.embedder = embedder
         self.top_k = top_k
+        self.retrieval_pipeline = HybridRetrievalPipeline(
+            semantic_retriever=self._semantic_retrieve,
+            keyword_retriever=self._keyword_retrieve,
+            top_k=top_k,
+            candidate_k=min(MAX_EVIDENCE_ITEMS, top_k * 3),
+            max_context_chars=MAX_EVIDENCE_ITEMS * MAX_EVIDENCE_CHARS,
+            reranker=reranker,
+        )
 
     async def run(self, context: QueryContext) -> SpecialistResult:
         retrieval_query = context.question
+        if context.conversation_context and _FOLLOWUP_REFERENCE.search(context.question):
+            retrieval_query = (
+                f"{context.conversation_context[-1]}\nFollow-up: {context.question}"
+            )
         if context.correction_mode == CorrectionMode.FOCUS_RETRIEVAL:
             retrieval_query = _focused_retrieval_query(context.question)
         started_at = time.perf_counter()
@@ -419,8 +568,8 @@ class DocumentRetrievalAgent:
                     ),
                 },
             ) as retrieval_trace:
-                evidence = await asyncio.to_thread(
-                    self._retrieve, vectors[0], retrieval_query
+                evidence, retrieval_stats = await asyncio.to_thread(
+                    self._retrieve_with_metrics, vectors[0], retrieval_query
                 )
                 if retrieval_trace is not None:
                     page_numbers = sorted(
@@ -433,6 +582,7 @@ class DocumentRetrievalAgent:
                     retrieval_trace.update(
                         output={
                             "evidence_count": len(evidence),
+                            **retrieval_stats,
                             "source_count": len(
                                 {item.citation.source_id for item in evidence}
                             ),
@@ -469,11 +619,44 @@ class DocumentRetrievalAgent:
         )
 
     def _retrieve(self, vector: list[float], query_text: str) -> list[AgentEvidence]:
-        started_at = time.perf_counter()
-        distance = document_chunks.c.embedding.cosine_distance(vector).label(
-            "distance"
+        return self._retrieve_with_metrics(vector, query_text)[0]
+
+    def _retrieve_with_metrics(
+        self, vector: list[float], query_text: str
+    ) -> tuple[list[AgentEvidence], dict[str, int | float]]:
+        result = self.retrieval_pipeline.retrieve(
+            {"query": query_text, "vector": vector}
         )
-        statement = (
+        evidence = [
+            item
+            for document in result.documents
+            if (
+                item := _document_evidence(
+                    {**document.metadata, "chunk_text": document.page_content}
+                )
+            )
+            is not None
+        ]
+        stats: dict[str, int | float] = {
+            "semantic_candidate_count": result.semantic_count,
+            "keyword_candidate_count": result.keyword_count,
+            "fused_candidate_count": result.fused_count,
+            "reranker_used": int(result.reranker_used),
+            "reranker_failed": int(result.reranker_failure is not None),
+            "rerank_duration_seconds": round(result.rerank_duration_seconds, 4),
+            "formatted_context_chars": len(
+                self.retrieval_pipeline.format_context(result.documents)
+            ),
+            "retrieval_duration_seconds": round(result.retrieval_duration_seconds, 4),
+        }
+        logger.info(
+            "RAG vector and BM25 results fused",
+            extra={"agent_name": self.name, **stats, "final_evidence_count": len(evidence)},
+        )
+        return evidence, stats
+
+    def _retrieval_statement(self):
+        return (
             select(
                 document_chunks.c.chunk_id,
                 document_chunks.c.chunk_text,
@@ -502,57 +685,32 @@ class DocumentRetrievalAgent:
                 document_chunks.c.chunk_text.is_not(None),
             )
         )
+
+    def _semantic_retrieve(self, request: dict[str, Any]) -> list[Document]:
+        vector = request["vector"]
+        distance = document_chunks.c.embedding.cosine_distance(vector).label("distance")
+        statement = self._retrieval_statement()
         with self.engine.connect() as connection:
-            vector_rows = (
-                connection.execute(
-                    statement.add_columns(distance)
-                    .order_by(distance)
-                    .limit(self.top_k)
-                )
-                .mappings()
-                .all()
-            )
-            keyword_rows = (
-                connection.execute(statement.order_by(document_chunks.c.chunk_id))
-                .mappings()
-                .all()
-            )
+            rows = connection.execute(
+                statement.add_columns(distance)
+                .order_by(distance)
+                .limit(self.retrieval_pipeline.candidate_k)
+            ).mappings().all()
+        return [_retrieval_document(row) for row in rows]
 
-        evidence_by_chunk: dict[str, AgentEvidence] = {}
-        for row in keyword_rows:
-            item = _document_evidence(row)
-            if item is not None:
-                evidence_by_chunk[row["chunk_id"]] = item
-
-        vector_ranking = [
-            row["chunk_id"]
-            for row in vector_rows
-            if row["chunk_id"] in evidence_by_chunk
-        ]
-        keyword_ranking = bm25_rank(
-            query_text,
-            [
-                (row["chunk_id"], row["chunk_text"])
-                for row in keyword_rows
-                if row["chunk_id"] in evidence_by_chunk
-            ],
-            self.top_k,
+    def _keyword_retrieve(self, request: dict[str, Any]) -> list[Document]:
+        statement = self._retrieval_statement()
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                statement.order_by(document_chunks.c.chunk_id)
+            ).mappings().all()
+        ranked_ids = bm25_rank(
+            request["query"],
+            [(row["chunk_id"], row["chunk_text"]) for row in rows],
+            self.retrieval_pipeline.candidate_k,
         )
-        fused_ids = reciprocal_rank_fusion(
-            (vector_ranking, keyword_ranking),
-            top_k=self.top_k,
-        )
-        logger.info(
-            "RAG retrieval rankings fused",
-            extra={
-                "agent_name": self.name,
-                "vector_result_count": len(vector_ranking),
-                "keyword_result_count": len(keyword_ranking),
-                "fused_result_count": len(fused_ids),
-                "duration_seconds": round(time.perf_counter() - started_at, 4),
-            },
-        )
-        return [evidence_by_chunk[chunk_id] for chunk_id in fused_ids]
+        rows_by_id = {row["chunk_id"]: row for row in rows}
+        return [_retrieval_document(rows_by_id[item]) for item in ranked_ids]
 
 
 def _document_evidence(row: Mapping[str, Any]) -> AgentEvidence | None:
@@ -574,6 +732,23 @@ def _document_evidence(row: Mapping[str, Any]) -> AgentEvidence | None:
         ),
         content=content[:MAX_EVIDENCE_CHARS],
     )
+
+
+def _retrieval_document(row: Mapping[str, Any]) -> Document:
+    metadata = {
+        key: row.get(key)
+        for key in (
+            "chunk_id",
+            "page_start",
+            "section_path",
+            "document_version_id",
+            "version_label",
+            "source_key",
+            "title",
+            "source_type",
+        )
+    }
+    return Document(page_content=str(row["chunk_text"]), metadata=metadata)
 
 
 def _focused_retrieval_query(question: str) -> str:
@@ -604,9 +779,24 @@ class PortfolioMarketAnalystAgent:
     async def run(self, context: QueryContext) -> SpecialistResult:
         if _PORTFOLIO_ACCESS_TERMS.search(context.question):
             return await asyncio.to_thread(self._list_accessible, context)
-        needs_market = bool(_CURRENT_MARKET_DATA_TERMS.search(context.question))
-        needs_risk = bool(_RISK_TERMS.search(context.question))
-        needs_decisions = bool(_DECISION_TERMS.search(context.question))
+        contextual_question = (
+            context.conversation_context[-1]
+            if context.conversation_context
+            and _FOLLOWUP_REFERENCE.search(context.question)
+            else ""
+        )
+        needs_market = bool(
+            _CURRENT_MARKET_DATA_TERMS.search(context.question)
+            or _CURRENT_MARKET_DATA_TERMS.search(contextual_question)
+        )
+        needs_risk = bool(
+            _STRUCTURED_RISK_TERMS.search(context.question)
+            or _STRUCTURED_RISK_TERMS.search(contextual_question)
+        )
+        needs_decisions = bool(
+            _DECISION_TERMS.search(context.question)
+            or _DECISION_TERMS.search(contextual_question)
+        )
         if context.portfolio_id is None and not needs_market:
             return SpecialistResult(
                 agent_name=self.name,
@@ -939,10 +1129,13 @@ class AzureSynthesisAgent:
                 model=self.deployment,
             ) as span:
                 response = await asyncio.wait_for(
-                    self._client.bind(response_format={"type": "json_object"}).ainvoke(
-                        _SYNTHESIS_PROMPT.format_messages(
-                            request_payload=json.dumps(prompt, default=str)
-                        )
+                    self._client.with_structured_output(SynthesisResult).ainvoke(
+                        [
+                            SystemMessage(content=_SYNTHESIS_SYSTEM_INSTRUCTIONS),
+                            *_SYNTHESIS_PROMPT.format_messages(
+                                request_payload=json.dumps(prompt, default=str)
+                            ),
+                        ]
                     ),
                     timeout=MAX_SYNTHESIS_SECONDS,
                 )
@@ -975,19 +1168,31 @@ class AzureSynthesisAgent:
                 },
             )
             raise ControlPlaneError("Response synthesis provider failed.") from exc
-        content = response.content
-        if not isinstance(content, str) or not content.strip():
-            raise ControlPlaneError("Response synthesis returned an empty payload.")
         try:
-            result = SynthesisResult.model_validate_json(content)
+            result = (
+                response
+                if isinstance(response, SynthesisResult)
+                else SynthesisResult.model_validate(response)
+            )
         except (ValidationError, ValueError) as exc:
             raise ControlPlaneError(
                 "Response synthesis returned an invalid structured result."
             ) from exc
+        if result.question != context.question:
+            raise ControlPlaneError("Response synthesis changed the original question.")
         allowed = {item.evidence_id for item in evidence}
-        if not set(result.citation_ids).issubset(allowed):
+        referenced_ids = set(result.citation_ids)
+        nested_citation_ids: set[str] = set()
+        for item in (*result.key_findings, *result.metrics, *result.risks_and_considerations):
+            nested_citation_ids.update(citation.source_id for citation in item.citations)
+        referenced_ids.update(nested_citation_ids)
+        if not referenced_ids.issubset(allowed):
             raise ControlPlaneError(
                 "Response synthesis referenced evidence outside the supplied set."
+            )
+        if not nested_citation_ids.issubset(set(result.citation_ids)):
+            raise ControlPlaneError(
+                "Response sections referenced evidence omitted from the citation list."
             )
         return result
 
@@ -1026,6 +1231,18 @@ class AzureSynthesisAgent:
             "question": question,
             "status": result.status.value,
             "answer": answer,
+            "structured_answer": (
+                result.answer_content.model_dump(mode="json")
+                if result.answer_content is not None
+                else None
+            ),
+            "field_level_evaluation_dimensions": {
+                "executive_summary": "usefulness and support from supplied evidence",
+                "key_findings": "faithfulness to cited evidence",
+                "metrics": "correctness of values, units, and periods against evidence",
+                "citations": "support for each associated claim",
+                "overall": "task success and answer quality",
+            },
             "escalation_reason": escalation_reason,
             "limitations": list(result.limitations),
             "citations": citations,
@@ -1082,7 +1299,7 @@ class AzureSynthesisAgent:
                 "Query result quality evaluation returned invalid scores."
             ) from exc
         if span is not None:
-            span.update(output={"scores": scores.model_dump()})
+            span.update(output={"scores": scores.model_dump(exclude_none=True)})
         return scores
 
     async def aclose(self) -> None:
@@ -1162,6 +1379,7 @@ class SupervisorAgent:
     async def _run_specialist(
         self, agent: SpecialistAgent, context: QueryContext
     ) -> SpecialistResult:
+        started_at = time.perf_counter()
         await self._emit("agent_started", agent.name, {})
         try:
             with observation(
@@ -1200,6 +1418,10 @@ class SupervisorAgent:
                 {
                     "evidence_count": len(result.evidence),
                     "data_gap_count": len(result.data_gaps),
+                    "evidence_types": sorted(
+                        {item.citation.evidence_type for item in result.evidence}
+                    ),
+                    "duration_seconds": round(time.perf_counter() - started_at, 4),
                 },
             )
             if span is not None:
@@ -1209,6 +1431,10 @@ class SupervisorAgent:
                         "data_gap_count": len(result.data_gaps),
                         "warning_count": len(result.warnings),
                         "requires_human_review": result.requires_human_review,
+                        "evidence_types": sorted(
+                            {item.citation.evidence_type for item in result.evidence}
+                        ),
+                        "duration_seconds": round(time.perf_counter() - started_at, 4),
                     }
                 )
             return result
@@ -1241,18 +1467,35 @@ class SupervisorAgent:
         allow_correction: bool = True,
         workflow_state: SynthesisCorrectionState | None = None,
     ) -> SynthesisResult:
+        def validate_result(result: SynthesisResult) -> None:
+            allowed = {item.evidence_id for item in evidence}
+            nested_ids = {
+                citation.source_id
+                for item in (
+                    *result.key_findings,
+                    *result.metrics,
+                    *result.risks_and_considerations,
+                )
+                for citation in item.citations
+            }
+            if (
+                result.question != context.question
+                or not result.executive_summary.strip()
+                or not result.answer.strip()
+                or not result.citation_ids
+                or not set(result.citation_ids).issubset(allowed)
+                or not nested_ids.issubset(set(result.citation_ids))
+            ):
+                raise ControlPlaneError(
+                    "Synthesis output failed schema or evidence validation."
+                )
+
         try:
             result = await asyncio.wait_for(
                 self.synthesizer.synthesize(context, evidence),
                 timeout=MAX_SYNTHESIS_SECONDS,
             )
-            allowed = {item.evidence_id for item in evidence}
-            if (
-                not result.answer.strip()
-                or not result.citation_ids
-                or not set(result.citation_ids).issubset(allowed)
-            ):
-                raise ControlPlaneError("Synthesis output failed evidence validation.")
+            validate_result(result)
             return result
         except (ControlPlaneError, TimeoutError) as first_error:
             if not allow_correction:
@@ -1286,15 +1529,12 @@ class SupervisorAgent:
                 raise ControlPlaneError(
                     "Synthesis remained invalid after one correction attempt."
                 ) from second_error
-            allowed = {item.evidence_id for item in evidence}
-            if (
-                not result.answer.strip()
-                or not result.citation_ids
-                or not set(result.citation_ids).issubset(allowed)
-            ):
+            try:
+                validate_result(result)
+            except ControlPlaneError:
                 raise ControlPlaneError(
                     "Synthesis remained invalid after one correction attempt."
-                )
+                ) from first_error
             return result
 
     async def _emit(
@@ -1306,6 +1546,10 @@ class SupervisorAgent:
             if key
             in {
                 "intent",
+                "route_name",
+                "routing_confidence",
+                "decision_reason",
+                "routing_latency_seconds",
                 "specialists",
                 "tasks",
                 "task_id",
@@ -1326,6 +1570,8 @@ class SupervisorAgent:
                 "citation_count",
                 "route",
                 "specialist_count",
+                "evidence_types",
+                "duration_seconds",
             }
         }
         with observation(

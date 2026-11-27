@@ -7,8 +7,14 @@ fetch approved portfolio, risk, and market data without mutating the system.
 from __future__ import annotations
 
 import json
-from typing import Any
+import contextvars
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from functools import wraps
+from typing import Annotated, Any
 
+from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
@@ -21,6 +27,7 @@ from services.database import (
     portfolios,
     source_documents,
 )
+from services.langfuse_tracing import observation
 
 try:
     from langchain_core.tools import tool
@@ -33,6 +40,44 @@ except ImportError:  # pragma: no cover - exercised when langchain is absent.
 
 
 _TOOL_ENGINE: Engine | None = None
+MAX_TOOL_CALLS_PER_REQUEST = 4
+
+
+class ToolCallLimitExceeded(RuntimeError):
+    """Raised when a tool agent reaches its per-request execution budget."""
+
+
+@dataclass
+class ToolCallBudget:
+    maximum: int = MAX_TOOL_CALLS_PER_REQUEST
+    calls: int = 0
+    budget_exceeded: bool = False
+    tool_names: list[str] = field(default_factory=list)
+
+    def consume(self, tool_name: str) -> None:
+        if self.calls >= self.maximum:
+            self.budget_exceeded = True
+            raise ToolCallLimitExceeded("The request reached its tool-call limit.")
+        self.calls += 1
+        self.tool_names.append(tool_name)
+
+
+_ACTIVE_TOOL_BUDGET: contextvars.ContextVar[ToolCallBudget | None] = (
+    contextvars.ContextVar("friis_tool_call_budget", default=None)
+)
+
+
+@contextmanager
+def bounded_tool_calls(maximum: int = MAX_TOOL_CALLS_PER_REQUEST):
+    """Set an execution budget inherited by tool calls in worker threads."""
+    if not 1 <= maximum <= MAX_TOOL_CALLS_PER_REQUEST:
+        raise ValueError(f"Tool-call maximum must be between 1 and {MAX_TOOL_CALLS_PER_REQUEST}")
+    budget = ToolCallBudget(maximum=maximum)
+    token = _ACTIVE_TOOL_BUDGET.set(budget)
+    try:
+        yield budget
+    finally:
+        _ACTIVE_TOOL_BUDGET.reset(token)
 
 
 def configure_finance_tools(engine: Engine | None = None) -> list[Any]:
@@ -53,11 +98,60 @@ def _require_engine() -> Engine:
     return _TOOL_ENGINE
 
 
+def _set_tool_statement_timeout(connection: Any) -> None:
+    """Bound read-query time on PostgreSQL while leaving SQLite fixtures portable."""
+    if connection.dialect.name == "postgresql":
+        connection.exec_driver_sql("SET LOCAL statement_timeout = 10000")
+
+
+def _trace_tool(function: Any) -> Any:
+    """Trace tool timing and outcome without capturing financial content."""
+
+    @wraps(function)
+    def wrapped(*args: Any, **kwargs: Any) -> str:
+        started_at = time.perf_counter()
+        with observation(
+            name=f"finance-tool:{function.__name__}",
+            as_type="tool",
+            input={"content_captured": False},
+            metadata={"tool_name": function.__name__},
+        ) as span:
+            try:
+                budget = _ACTIVE_TOOL_BUDGET.get()
+                if budget is not None:
+                    budget.consume(function.__name__)
+                result = function(*args, **kwargs)
+            except Exception as exc:
+                if span is not None:
+                    span.update(
+                        output={
+                            "status": "failed",
+                            "failure_category": type(exc).__name__,
+                            "duration_seconds": round(time.perf_counter() - started_at, 4),
+                        }
+                    )
+                raise
+            if span is not None:
+                span.update(
+                    output={
+                        "status": "completed",
+                        "result_characters": len(result),
+                        "duration_seconds": round(time.perf_counter() - started_at, 4),
+                        "content_captured": False,
+                    }
+                )
+            return result
+
+    return wrapped
+
+
 @tool
-def get_portfolio_summary(portfolio_id: int) -> str:
+@_trace_tool
+def get_portfolio_summary(portfolio_id: Annotated[int, Field(gt=0)]) -> str:
     """Return the portfolio summary plus top holding allocation details."""
     engine = _require_engine()
     with engine.connect() as connection:
+        _set_tool_statement_timeout(connection)
         portfolio_row = connection.execute(
             select(portfolios).where(portfolios.c.portfolio_id == portfolio_id)
         ).mappings().first()
@@ -101,10 +195,11 @@ def get_portfolio_summary(portfolio_id: int) -> str:
 
 
 @tool
+@_trace_tool
 def get_risk_snapshot(
-    portfolio_id: int | None = None,
-    asset_name: str | None = None,
-    risk_level: str | None = None,
+    portfolio_id: Annotated[int | None, Field(gt=0)] = None,
+    asset_name: Annotated[str | None, Field(min_length=1, max_length=150)] = None,
+    risk_level: Annotated[str | None, Field(min_length=1, max_length=50)] = None,
 ) -> str:
     """Return risk records filtered by portfolio or asset name, limited to read-only output."""
     engine = _require_engine()
@@ -120,6 +215,7 @@ def get_risk_snapshot(
         stmt = stmt.where(asset_risk_logs.c.risk_level == risk_level)
     stmt = stmt.order_by(asset_risk_logs.c.assessment_date.desc(), asset_risk_logs.c.risk_id.desc()).limit(20)
     with engine.connect() as connection:
+        _set_tool_statement_timeout(connection)
         rows = connection.execute(stmt).mappings().all()
 
     result = [
@@ -141,10 +237,13 @@ def get_risk_snapshot(
 
 
 @tool
-def get_market_indicators(region: str | None = None, limit: int = 5) -> str:
+@_trace_tool
+def get_market_indicators(
+    region: Annotated[str | None, Field(min_length=1, max_length=100)] = None,
+    limit: Annotated[int, Field(ge=1, le=20)] = 5,
+) -> str:
     """Fetch tailored market indicators with optional region filters."""
-    if limit <= 0:
-        limit = 5
+    limit = min(max(limit, 1), 20)
     engine = _require_engine()
     stmt = select(market_indicators)
     if region:
@@ -154,6 +253,7 @@ def get_market_indicators(region: str | None = None, limit: int = 5) -> str:
         market_indicators.c.indicator_id.desc(),
     ).limit(limit)
     with engine.connect() as connection:
+        _set_tool_statement_timeout(connection)
         rows = connection.execute(stmt).mappings().all()
 
     result = [
@@ -175,14 +275,18 @@ def get_market_indicators(region: str | None = None, limit: int = 5) -> str:
 
 
 @tool
-def search_policy_documents(query: str, limit: int = 3) -> str:
+@_trace_tool
+def search_policy_documents(
+    query: Annotated[str, Field(min_length=1, max_length=500)],
+    limit: Annotated[int, Field(ge=1, le=10)] = 3,
+) -> str:
     """Search approved policy and compliance documents using title and chunk text."""
     if not query.strip():
         return json.dumps({"error": "A search query is required."})
-    if limit <= 0:
-        limit = 3
+    limit = min(max(limit, 1), 10)
     engine = _require_engine()
     with engine.connect() as connection:
+        _set_tool_statement_timeout(connection)
         rows = connection.execute(
             select(
                 source_documents.c.source_key,

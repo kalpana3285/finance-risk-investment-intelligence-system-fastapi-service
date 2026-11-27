@@ -12,7 +12,6 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from langchain_community.document_loaders import BSHTMLLoader, PyPDFLoader, TextLoader
 from langchain_openai import AzureOpenAIEmbeddings
 from langchain_postgres import PGVector
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -34,6 +33,11 @@ from services.multimodal_processing import (
     extract_pdf_supplemental_documents,
     visual_processing_profile,
 )
+from services.document_loader import (
+    DocumentLoaderFactory,
+    SUPPORTED_DOCUMENT_TYPES,
+    clean_document_text,
+)
 from services.langfuse_tracing import observation
 from services.ingestion_utils import (
     chunk_text_digest,
@@ -42,14 +46,7 @@ from services.ingestion_utils import (
     section_path_at_offset,
 )
 
-SUPPORTED_FILE_TYPES = {
-    ".pdf": "pdf",
-    ".txt": "text",
-    ".md": "text",
-    ".markdown": "text",
-    ".html": "html",
-    ".htm": "html",
-}
+SUPPORTED_FILE_TYPES = SUPPORTED_DOCUMENT_TYPES
 DOCUMENT_CHUNKS_TABLE = "document_chunks"
 INGESTION_PIPELINE_VERSION = "friis-upload-v3"
 
@@ -84,8 +81,12 @@ def process_and_store_file(
         input={"file_type": file_type, "content_captured": False},
         metadata={"file_type": file_type},
     ) as load_trace:
+        loaded_document = DocumentLoaderFactory().load(
+            file_path, filename=original_filename
+        )
+        documents = loaded_document.documents
+        file_type = loaded_document.file_type
         if file_type == "pdf":
-            documents = PyPDFLoader(str(file_path)).load()
             cleaned_pages = remove_repeated_page_marginalia(
                 [document.page_content for document in documents]
             )
@@ -93,17 +94,13 @@ def process_and_store_file(
                 documents, cleaned_pages, strict=True
             ):
                 document.page_content = page_text
-        elif file_type == "html":
-            documents = BSHTMLLoader(str(file_path)).load()
-        else:
-            documents = TextLoader(str(file_path), encoding="utf-8").load()
         if load_trace is not None:
             load_trace.update(output={"page_or_document_count": len(documents)})
 
     original_document_count = len(documents)
     cleaned_documents = []
     for document in documents:
-        document.page_content = _clean_text(document.page_content)
+        document.page_content = clean_document_text(document.page_content)
         if document.page_content:
             cleaned_documents.append(document)
     documents = cleaned_documents
@@ -176,7 +173,7 @@ def process_and_store_file(
     }:
         raise RuntimeError("Document ingestion requires a PostgreSQL database URL.")
 
-    content_digest = sha256(file_path.read_bytes()).hexdigest()
+    content_digest = loaded_document.content_sha256
     normalized_name = unicodedata.normalize(
         "NFKC", Path(original_filename).name
     ).strip().casefold()
@@ -709,10 +706,7 @@ def _activate_version(engine: Engine, document_id: str, version_id: str) -> None
 
 def _clean_text(value: str) -> str:
     """Remove extraction control noise while preserving layout and tables."""
-    value = value.replace("\x00", "").replace("\u200b", "").replace("\ufeff", "")
-    value = value.replace("\u00a0", " ").replace("\u00ad", "")
-    lines = [line.rstrip() for line in value.splitlines()]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return clean_document_text(value)
 
 
 def _find_section_path(text: str, metadata: dict[str, object]) -> str | None:

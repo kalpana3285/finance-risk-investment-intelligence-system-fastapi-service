@@ -151,9 +151,37 @@ class GuardrailsValidator:
 
         if pii_detected and PII_REDACTION_LIMITATION not in limitations:
             limitations += (PII_REDACTION_LIMITATION,)
+        answer_content = result.answer_content
+        if answer_content is not None:
+            answer_content = answer_content.model_copy(
+                update={
+                    "question": sanitize(answer_content.question) or "",
+                    "executive_summary": sanitize(answer_content.executive_summary) or "",
+                    "answer": sanitize(answer_content.answer) or "",
+                    "key_findings": [
+                        item.model_copy(update={"title": sanitize(item.title) or "", "description": sanitize(item.description) or ""})
+                        for item in answer_content.key_findings
+                    ],
+                    "metrics": [
+                        item.model_copy(update={
+                            "name": sanitize(item.name) or "",
+                            "value": sanitize(item.value) or "",
+                            "unit": sanitize(item.unit),
+                            "period": sanitize(item.period),
+                            "description": sanitize(item.description),
+                        })
+                        for item in answer_content.metrics
+                    ],
+                    "risks_and_considerations": [
+                        item.model_copy(update={"title": sanitize(item.title) or "", "description": sanitize(item.description) or ""})
+                        for item in answer_content.risks_and_considerations
+                    ],
+                }
+            )
         sanitized_result = result.model_copy(
             update={
                 "answer": sanitize(result.answer),
+                "answer_content": answer_content,
                 "citations": citations,
                 "limitations": limitations,
                 "clarification_question": sanitize(result.clarification_question),

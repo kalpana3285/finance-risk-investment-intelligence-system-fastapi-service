@@ -11,6 +11,7 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from slowapi.errors import RateLimitExceeded
 from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 
@@ -30,6 +31,7 @@ from routes.api import router
 from routes.auth import create_auth0_token_router
 from schemas import ErrorResponse
 from security.auth import Auth0Authenticator, Authenticator
+from security.rate_limit import limiter
 from services.api_service import APIService
 from services.database import create_schema
 from services.database_api_service import DatabaseAPIService
@@ -39,6 +41,7 @@ from services.document_ingestion import (
 )
 from services.embeddings import AzureOpenAIEmbedder
 from services.file_ingestion import process_and_store_file
+from services.cross_encoder_reranker import CrossEncoderReranker
 from services.guardrails import GuardrailsValidator
 from services.langfuse_tracing import (
     flush as flush_langfuse,
@@ -186,7 +189,9 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.state.limiter = limiter
     app.state.api_service = api_service
+    app.state.guardrails_validator = GuardrailsValidator()
     app.state.authenticator = authenticator
     app.state.ingestion_worker = ingestion_worker
     app.state.query_worker = query_worker
@@ -308,6 +313,19 @@ def create_app(
             headers=exc.headers,
         )
 
+    @app.exception_handler(RateLimitExceeded)
+    async def handle_rate_limit_exceeded(
+        _request: Request, _exc: RateLimitExceeded
+    ) -> JSONResponse:
+        body = ErrorResponse(
+            code="rate_limit_exceeded",
+            message="Too many requests. Please try again later.",
+        )
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            content=body.model_dump(mode="json"),
+        )
+
     @app.exception_handler(RequestValidationError)
     async def handle_validation_exception(
         _request: Request, _exc: RequestValidationError
@@ -397,7 +415,16 @@ def create_runtime_app(
             evaluator_deployment=runtime.azure_openai_judge_deployment or None,
         )
         synthesis_client = synthesizer
-        document_agent = DocumentRetrievalAgent(engine, embedder)
+        document_agent = DocumentRetrievalAgent(
+            engine,
+            embedder,
+            top_k=runtime.retrieval_top_k,
+            reranker=(
+                CrossEncoderReranker(runtime.reranker_model)
+                if runtime.reranker_enabled
+                else None
+            ),
+        )
         portfolio_agent = PortfolioMarketAnalystAgent(engine)
         risk_agent = RiskPolicyAnalystAgent(portfolio_agent)
 

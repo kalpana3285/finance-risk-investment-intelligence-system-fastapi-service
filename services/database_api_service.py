@@ -69,6 +69,11 @@ from services.database import (
 from services.guardrails import GuardrailsValidator
 
 logger = logging.getLogger(__name__)
+_FOLLOWUP_REFERENCE = re.compile(
+    r"\b(?:that|those|these|it|them|there|same|above|earlier|previously)\b|"
+    r"^\s*(?:and|also|what about|how about)\b",
+    re.IGNORECASE,
+)
 
 STRUCTURED_INGESTION_SOURCES = frozenset(
     {
@@ -112,10 +117,14 @@ class DatabaseAPIService(APIService):
             )
         now = _utcnow()
         query_id = str(uuid4())
+        submission_context: dict[str, int | None] = {
+            "effective_portfolio_id": request.portfolio_id
+        }
 
         def persist() -> None:
             with self.engine.begin() as connection:
                 prior_questions: list[str] = []
+                prior_portfolio_id: int | None = None
                 connection.execute(
                     conversation_sessions.delete().where(
                         conversation_sessions.c.updated_at < now - timedelta(minutes=30)
@@ -133,12 +142,32 @@ class DatabaseAPIService(APIService):
                         updated_at = updated_at.replace(tzinfo=UTC)
                     if updated_at is not None and (now - updated_at).total_seconds() <= 1800:
                         prior_questions = list(memory["user_questions"] or [])[-6:]
+                        prior_portfolio_id = memory.get("active_portfolio_id")
+                effective_portfolio_id = request.portfolio_id
+                active_portfolio_id = request.portfolio_id
+                is_followup = bool(
+                    request.session_id
+                    and prior_questions
+                    and _FOLLOWUP_REFERENCE.search(request.question)
+                )
+                if (
+                    effective_portfolio_id is None
+                    and is_followup
+                    and prior_portfolio_id is not None
+                ):
+                    _require_portfolio_scope(
+                        principal,
+                        int(prior_portfolio_id),
+                        action="query.followup_context",
+                    )
+                    effective_portfolio_id = int(prior_portfolio_id)
+                    active_portfolio_id = effective_portfolio_id
                 connection.execute(
                     insert(query_requests).values(
                         query_id=query_id,
                         owner_subject=principal.subject,
                         question=request.question,
-                        portfolio_id=request.portfolio_id,
+                        portfolio_id=effective_portfolio_id,
                         session_id=request.session_id,
                         conversation_context=prior_questions,
                         authorized_portfolio_ids=sorted(principal.portfolio_ids),
@@ -153,11 +182,12 @@ class DatabaseAPIService(APIService):
                 )
                 if request.session_id:
                     values = dict(
-                            owner_subject=principal.subject,
-                            session_id=request.session_id,
-                            user_questions=(prior_questions + [request.question])[-6:],
-                            updated_at=now,
-                        )
+                        owner_subject=principal.subject,
+                        session_id=request.session_id,
+                        user_questions=(prior_questions + [request.question])[-6:],
+                        active_portfolio_id=active_portfolio_id,
+                        updated_at=now,
+                    )
                     if memory is None:
                         connection.execute(insert(conversation_sessions).values(**values))
                     else:
@@ -171,6 +201,7 @@ class DatabaseAPIService(APIService):
                             )
                             .values(**values)
                         )
+                submission_context["effective_portfolio_id"] = effective_portfolio_id
 
         await asyncio.to_thread(persist)
         try:
@@ -192,7 +223,7 @@ class DatabaseAPIService(APIService):
                 "event": "query.submitted",
                 "query_id": query_id,
                 "user_query": safe_question,
-                "portfolio_id": request.portfolio_id,
+                "portfolio_id": submission_context["effective_portfolio_id"],
             },
         )
         return QuerySubmissionResponse(
@@ -267,6 +298,7 @@ class DatabaseAPIService(APIService):
             query_id=row["query_id"],
             status=QueryStatus(row["status"]),
             answer=row["answer"],
+            answer_content=row.get("answer_content"),
             citations=row["citations"] or [],
             limitations=row["limitations"] or [],
             clarification_question=row["clarification_question"],

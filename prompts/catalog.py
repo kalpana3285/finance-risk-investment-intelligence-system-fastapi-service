@@ -15,7 +15,7 @@ PROMPTS: dict[str, dict[str, Any]] = {
         "type": "chat",
         "langfuse_type": "text",
         "labels": ["production"],
-        "description": "Synthesizes retrieved evidence into a cited FRIIS research response.",
+        "description": "Returns the typed FRIIS answer contract with evidence references, metrics, findings, risks, limitations, and confidence.",
         "variables": ["request_payload"],
     },
     "finance-tool-agent": {
@@ -37,7 +37,7 @@ PROMPTS: dict[str, dict[str, Any]] = {
         "type": "chat",
         "langfuse_type": "text",
         "labels": ["production"],
-        "description": "Calibrated scoring of query correctness, evidence support, relevance, and usefulness.",
+        "description": "Calibrated scoring of whole-answer quality and optional field-level summary, finding, metric, citation, and task-success dimensions.",
         "variables": ["evaluation_payload"],
     },
     "finance-rag-evaluator": {

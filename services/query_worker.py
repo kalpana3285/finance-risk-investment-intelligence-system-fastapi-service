@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -32,6 +33,7 @@ from services.database import (
     query_workflow_events,
 )
 from services.guardrails import (
+    MAX_QUERY_LENGTH,
     PII_REDACTION_LIMITATION,
     GuardrailsValidator,
 )
@@ -98,6 +100,7 @@ class QueryWorker:
         query = await asyncio.to_thread(self._claim_next_query)
         if query is None:
             return False
+        processing_started = time.perf_counter()
         context = QueryContext(
             query_id=query["query_id"],
             question=query["question"],
@@ -109,7 +112,26 @@ class QueryWorker:
             all_portfolios_access=bool(query.get("all_portfolios_access")),
             principal_roles=tuple(query.get("principal_roles") or ()),
         )
-        input_decision = self.guardrails_validator.validate_input(context.question)
+        with observation(
+            name="query-input-guardrail",
+            as_type="guardrail",
+            input={"query_length_chars": len(context.question), "content_captured": False},
+            metadata={"query_id": query["query_id"], "validator": "query_shape"},
+        ) as guardrail_span:
+            input_decision = self.guardrails_validator.validate_input(context.question)
+            if guardrail_span is not None:
+                guardrail_span.update(
+                    output={
+                        "allowed": input_decision.allowed,
+                        "failure_category": (
+                            "empty_query"
+                            if not context.question.strip()
+                            else "query_too_long"
+                            if len(context.question) > MAX_QUERY_LENGTH
+                            else None
+                        ),
+                    }
+                )
         if not input_decision.allowed:
             logger.warning(
                 "Queued query failed input validation",
@@ -136,6 +158,18 @@ class QueryWorker:
             },
         )
         event_sink = self._event_sink(query["query_id"])
+        workflow_retry_count = 0
+
+        async def traced_event_sink(
+            event_type: str,
+            agent_name: str | None,
+            details: dict[str, Any],
+        ) -> None:
+            nonlocal workflow_retry_count
+            if event_type == "bounded_reflection":
+                workflow_retry_count += 1
+            await event_sink(event_type, agent_name, details)
+
         safe_query = query
         trace_created = False
         try:
@@ -176,10 +210,33 @@ class QueryWorker:
                                 "trace_id": trace_id,
                             },
                         )
-                    result = await self.supervisor_factory(event_sink).run(context)
-                    result, pii_detected = self.guardrails_validator.sanitize_result(
-                        result
-                    )
+                    result = await self.supervisor_factory(traced_event_sink).run(context)
+                    guardrail_started = time.perf_counter()
+                    with observation(
+                        name="query-output-guardrail",
+                        as_type="guardrail",
+                        input={"citation_count": len(result.citations), "content_captured": False},
+                        metadata={"query_id": query["query_id"], "validator": "pii_sanitization"},
+                    ) as guardrail_span:
+                        try:
+                            result, pii_detected = self.guardrails_validator.sanitize_result(
+                                result
+                            )
+                        except Exception as exc:
+                            if guardrail_span is not None:
+                                guardrail_span.update(
+                                    output={"passed": False, "failure_category": type(exc).__name__}
+                                )
+                            raise
+                        if guardrail_span is not None:
+                            guardrail_span.update(
+                                output={"passed": True, "pii_redacted": pii_detected},
+                                metadata={
+                                    "duration_seconds": round(
+                                        time.perf_counter() - guardrail_started, 4
+                                    )
+                                },
+                            )
                     if result.escalation is not None:
                         question_decision = self.guardrails_validator.validate_output(
                             context.question
@@ -243,6 +300,10 @@ class QueryWorker:
                             "citation_count": len(result.citations),
                             "limitation_count": len(result.limitations),
                             "requires_human_review": result.escalation is not None,
+                            "retry_count": workflow_retry_count,
+                            "duration_seconds": round(
+                                time.perf_counter() - processing_started, 4
+                            ),
                         }
                         if quality_scores is not None:
                             trace_output["quality_scores"] = quality_scores
@@ -349,7 +410,7 @@ class QueryWorker:
             )
             return None
 
-        score_values = scores.model_dump()
+        score_values = scores.model_dump(exclude_none=True)
         if trace_id is not None and is_tracing_enabled():
             record_scores(
                 trace_id=trace_id,
@@ -398,6 +459,7 @@ class QueryWorker:
                 result = result.model_copy(
                     update={
                         "answer": None,
+                        "answer_content": None,
                         "clarification_question": None,
                         "escalation": result.escalation.model_copy(
                             update={"reason": "; ".join(dict.fromkeys(reasons))}
@@ -439,6 +501,7 @@ class QueryWorker:
                 update={
                     "status": QueryStatus.ESCALATED,
                     "answer": None,
+                    "answer_content": None,
                     "clarification_question": None,
                     "escalation": escalation,
                     "limitations": result.limitations
@@ -653,6 +716,11 @@ class QueryWorker:
                 .values(
                     status=result.status.value,
                     answer=result.answer,
+                    answer_content=(
+                        result.answer_content.model_dump(mode="json")
+                        if result.answer_content is not None
+                        else None
+                    ),
                     citations=[
                         item.model_dump(mode="json") for item in result.citations
                     ],

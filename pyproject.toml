@@ -12,9 +12,11 @@ dependencies = [
     # Web Framework
     # ============================================================
     "fastapi==0.121.0",
+    "slowapi>=0.1.9,<0.2",
     "uvicorn[standard]==0.38.0",
     "starlette>=0.40.0,<0.50.0",
     "python-multipart==0.0.20",
+    "docx2txt>=0.8,<1.0",
     # ============================================================
     # Configuration & Validation
     # ============================================================
@@ -87,6 +89,10 @@ dev = [
     "pytest-asyncio>=0.23.0",
     "pytest-cov>=5.0.0",
 ]
+
+[project.optional-dependencies]
+llamaparse = ["llama-parse>=0.6.94,<0.7"]
+reranking = ["sentence-transformers>=5.1,<6"]
 
 
 # ================================================================

@@ -31,6 +31,9 @@ class RuntimeSettings:
     ingestion_poll_seconds: float = 2.0
     document_chunk_size: int = 1200
     document_chunk_overlap: int = 200
+    retrieval_top_k: int = 6
+    reranker_enabled: bool = False
+    reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     embedding_batch_size: int = 32
     auth0_roles_claim: str = f"{AUTH0_CLAIMS_NAMESPACE}/roles"
     auth0_portfolio_ids_claim: str = f"{AUTH0_CLAIMS_NAMESPACE}/portfolio_ids"
@@ -122,6 +125,13 @@ class RuntimeSettings:
             document_chunk_overlap=_nonnegative_int(
                 "FRIIS_DOCUMENT_CHUNK_OVERLAP", default=200
             ),
+            retrieval_top_k=_bounded_positive_int(
+                "FRIIS_RETRIEVAL_TOP_K", default=6, maximum=12
+            ),
+            reranker_enabled=_boolean("FRIIS_RERANKER_ENABLED"),
+            reranker_model=os.getenv(
+                "FRIIS_RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"
+            ).strip(),
             embedding_batch_size=_positive_int(
                 "FRIIS_EMBEDDING_BATCH_SIZE", default=32
             ),
@@ -205,6 +215,13 @@ def _positive_int(name: str, *, default: int) -> int:
         raise RuntimeError(f"{name} must be a positive integer") from exc
     if value <= 0:
         raise RuntimeError(f"{name} must be a positive integer")
+    return value
+
+
+def _bounded_positive_int(name: str, *, default: int, maximum: int) -> int:
+    value = _positive_int(name, default=default)
+    if value > maximum:
+        raise RuntimeError(f"{name} must be no greater than {maximum}")
     return value
 
 

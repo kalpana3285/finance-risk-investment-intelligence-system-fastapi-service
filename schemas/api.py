@@ -35,6 +35,42 @@ class Citation(APIModel):
     record_reference: str | None = None
 
 
+class AnswerFinding(APIModel):
+    title: NonEmptyText
+    description: NonEmptyText
+    importance: Literal["low", "medium", "high"] = "medium"
+    citation_indices: list[Annotated[int, Field(ge=0)]] = Field(default_factory=list)
+
+
+class AnswerMetric(APIModel):
+    name: NonEmptyText
+    value: NonEmptyText
+    unit: str | None = None
+    period: str | None = None
+    description: str | None = None
+    citation_indices: list[Annotated[int, Field(ge=0)]] = Field(default_factory=list)
+
+
+class AnswerRisk(APIModel):
+    title: NonEmptyText
+    description: NonEmptyText
+    severity: Literal["low", "moderate", "medium", "high", "critical", "unknown"] = "unknown"
+    citation_indices: list[Annotated[int, Field(ge=0)]] = Field(default_factory=list)
+
+
+class AnswerContent(APIModel):
+    """Structured synthesis sections for the research UI."""
+
+    status: Literal["success", "partial", "insufficient_data", "requires_human_review"]
+    question: NonEmptyText
+    executive_summary: NonEmptyText
+    answer: NonEmptyText
+    key_findings: list[AnswerFinding] = Field(default_factory=list)
+    metrics: list[AnswerMetric] = Field(default_factory=list)
+    risks_and_considerations: list[AnswerRisk] = Field(default_factory=list)
+    confidence: Literal["low", "medium", "high", "unknown"] = "unknown"
+
+
 class QueryRequest(APIModel):
     model_config = ConfigDict(json_schema_extra={"examples": [{"question": "What are the portfolio's main concentration risks?", "portfolio_id": 42, "session_id": "session-abc123"}]})
     question: NonEmptyText = Field(max_length=4000)
@@ -60,6 +96,7 @@ class QueryResponse(APIModel):
     query_id: ResourceId
     status: QueryStatus
     answer: str | None = None
+    answer_content: AnswerContent | None = None
     citations: list[Citation] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     clarification_question: str | None = None

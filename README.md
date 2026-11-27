@@ -119,7 +119,12 @@ OpenAI LLM settings are configured, the app exposes `GET /api/v1/agent/ask` to
 admins, analysts, risk managers, and compliance reviewers. Because the agent's
 tools are not request-scoped, the endpoint also requires an explicit
 all-portfolios access claim. Its tools are read-only and do not mutate database
-state.
+state. ReAct execution is bounded to four tool calls, a 12-step graph limit,
+15-second model calls, 10-second PostgreSQL statements, and a 90-second request
+deadline. The route validates and sanitizes its response; requests requiring
+human review are directed to the main research workflow. Langfuse records tool
+names/counts, result counts, budget outcomes, and verification status without
+capturing tool arguments, results, or model reasoning.
 
 10. FRIIS requires managed prompts from Langfuse (Python SDK 5.x). Set
     `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_ENABLED=true`,
@@ -171,8 +176,8 @@ temporary-file cleanup. Ingestion logs include the normalized destination table
 credentials are not logged.
 
 The operator-only `POST /api/v1/admin/ingestions` endpoint accepts a multipart
-`file` upload (`.pdf`, `.txt`, `.md`, `.markdown`, `.html`, or `.htm`, up to
-10 MB), plus optional `chunk_size` and `chunk_overlap` query parameters. It
+`file` upload (`.pdf`, `.docx`, `.txt`, `.md`, `.markdown`, `.html`, or `.htm`,
+up to 10 MB), plus optional `chunk_size` and `chunk_overlap` query parameters. It
 synchronously loads and splits the file with LangChain, embeds the chunks with
 the configured Azure OpenAI embedding deployment, and stores a registered
 source, a valid document version, and searchable chunks in `source_documents`,
@@ -302,6 +307,18 @@ the API validates that ID against the caller's authorized scope before queuing
 the query. Market-indicator questions can use the global synthetic indicator
 records without a portfolio ID. Policy and regulatory questions continue to
 use document retrieval, and hybrid questions can use both sources.
+
+Document search runs dense pgvector and BM25 retrieval in parallel, filters to
+approved, enabled, valid internal sources, then applies Reciprocal Rank Fusion.
+`FRIIS_RETRIEVAL_TOP_K` tunes final evidence count (1–12). An optional
+sentence-transformers cross-encoder can rerank the fused candidates; install it
+with `uv sync --extra reranking` and set `FRIIS_RERANKER_ENABLED=true`. The
+model loads on first use. If it fails, retrieval continues with the fused RRF
+order and records the fallback. Chunk size and overlap remain configurable
+through `FRIIS_DOCUMENT_CHUNK_SIZE` and `FRIIS_DOCUMENT_CHUNK_OVERLAP`. Retrieval
+and reranking durations and candidate counts are included in application logs
+and Langfuse observations. Relevance is tracked by the existing retrieval
+recall evaluation against labeled required evidence.
 
 The query supervisor executes a bounded Plan–Act–Check workflow as a LangGraph
 `StateGraph`. The query's `QueryContext` is passed as runtime context, and

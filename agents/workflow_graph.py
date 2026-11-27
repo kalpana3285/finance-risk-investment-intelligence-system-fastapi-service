@@ -5,13 +5,20 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from typing import Annotated, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Send
 
-from schemas import QueryStatus
+from schemas import (
+    AnswerContent,
+    AnswerFinding,
+    AnswerMetric,
+    AnswerRisk,
+    QueryStatus,
+)
 from agents.control_plane import (
     MAX_SPECIALIST_ATTEMPTS,
     MAX_WORKFLOW_CORRECTIONS,
@@ -93,7 +100,9 @@ def compile_workflow(supervisor: SupervisorAgent):
     ) -> dict:
         context = runtime.context
         phase = await transition(state, WorkflowPhase.PLANNING, context.query_id)
+        routing_started = time.perf_counter()
         plan = supervisor.planner.create_plan(context)
+        routing_latency_seconds = round(time.perf_counter() - routing_started, 6)
         manager_names = {RiskPolicyAnalystAgent.name}
         child_names = tuple(
             name for name in plan.specialists if name not in manager_names
@@ -112,6 +121,10 @@ def compile_workflow(supervisor: SupervisorAgent):
             supervisor.name,
             {
                 "intent": plan.intent,
+                "route_name": plan.intent,
+                "routing_confidence": plan.routing_confidence,
+                "decision_reason": plan.decision_reason,
+                "routing_latency_seconds": routing_latency_seconds,
                 "specialists": list(plan.specialists),
                 "tasks": [task.model_dump(mode="json") for task in tasks],
                 "correction_budget": MAX_WORKFLOW_CORRECTIONS,
@@ -699,6 +712,65 @@ def compile_workflow(supervisor: SupervisorAgent):
             evidence_by_id[citation_id].citation
             for citation_id in synthesis.citation_ids
         )
+        citation_indices = {
+            citation_id: index
+            for index, citation_id in enumerate(synthesis.citation_ids)
+        }
+        def display_text(value: str | None) -> str | None:
+            if value is None:
+                return None
+            for number, citation_id in enumerate(synthesis.citation_ids, start=1):
+                value = value.replace(citation_id, f"[{number}]")
+            return value
+
+        answer_content = AnswerContent(
+            status=synthesis.status,
+            question=synthesis.question,
+            executive_summary=display_text(synthesis.executive_summary) or "",
+            answer=display_text(synthesis.answer) or "",
+            key_findings=[
+                AnswerFinding(
+                    title=display_text(item.title) or "",
+                    description=display_text(item.description) or "",
+                    importance=item.importance,
+                    citation_indices=sorted({
+                        citation_indices[citation.source_id]
+                        for citation in item.citations
+                        if citation.source_id in citation_indices
+                    }),
+                )
+                for item in synthesis.key_findings
+            ],
+            metrics=[
+                AnswerMetric(
+                    name=display_text(item.name) or "",
+                    value=display_text(item.value) or "",
+                    unit=display_text(item.unit),
+                    period=display_text(item.period),
+                    description=display_text(item.description),
+                    citation_indices=sorted({
+                        citation_indices[citation.source_id]
+                        for citation in item.citations
+                        if citation.source_id in citation_indices
+                    }),
+                )
+                for item in synthesis.metrics
+            ],
+            risks_and_considerations=[
+                AnswerRisk(
+                    title=display_text(item.title) or "",
+                    description=display_text(item.description) or "",
+                    severity=item.severity,
+                    citation_indices=sorted({
+                        citation_indices[citation.source_id]
+                        for citation in item.citations
+                        if citation.source_id in citation_indices
+                    }),
+                )
+                for item in synthesis.risks_and_considerations
+            ],
+            confidence=synthesis.confidence,
+        )
         limitations = list(synthesis.limitations)
         for gap in state.get("data_gaps", []):
             if gap not in limitations:
@@ -707,9 +779,25 @@ def compile_workflow(supervisor: SupervisorAgent):
             limitations.append(
                 "FRIIS uses synthetic educational data and is not investment advice."
             )
-        answer = synthesis.answer
-        for number, citation_id in enumerate(synthesis.citation_ids, start=1):
-            answer = answer.replace(citation_id, str(number))
+        answer = display_text(synthesis.answer) or ""
+        sections = [f"## Executive summary\n\n{synthesis.executive_summary}", f"## Detailed answer\n\n{answer}"]
+        if synthesis.key_findings:
+            sections.append("## Key findings\n\n" + "\n".join(
+                f"- **{item.title}** — {item.description}"
+                + (f" ({', '.join(str(synthesis.citation_ids.index(c.source_id) + 1) for c in item.citations if c.source_id in synthesis.citation_ids)})" if item.citations else "")
+                for item in synthesis.key_findings
+            ))
+        if synthesis.metrics:
+            sections.append("## Key metrics\n\n| Metric | Value | Period | Description |\n| --- | --- | --- | --- |\n" + "\n".join(
+                f"| {item.name} | {item.value}{(' ' + item.unit) if item.unit else ''} | {item.period or '—'} | {item.description or '—'} |"
+                for item in synthesis.metrics
+            ))
+        if synthesis.risks_and_considerations:
+            sections.append("## Risks and considerations\n\n" + "\n".join(
+                f"- **{item.title} ({item.severity})** — {item.description}"
+                for item in synthesis.risks_and_considerations
+            ))
+        answer = "\n\n".join(sections)
         answer = re.sub(
             r"([^\n])\s+(?=\([a-z]\)\s)",
             r"\1\n\n",
@@ -724,6 +812,7 @@ def compile_workflow(supervisor: SupervisorAgent):
             "result": OrchestrationResult(
                 status=QueryStatus.COMPLETED,
                 answer=answer,
+                answer_content=answer_content,
                 citations=citations,
                 limitations=tuple(limitations),
             ),

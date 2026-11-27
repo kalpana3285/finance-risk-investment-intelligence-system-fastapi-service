@@ -12,10 +12,12 @@ from agents import control_plane
 from agents.control_plane import (
     AgentEvidence,
     AzureSynthesisAgent,
+    DocumentRetrievalAgent,
     OrchestrationResult,
     PortfolioMarketAnalystAgent,
     QueryContext,
     QueryPlanner,
+    RiskPolicyAnalystAgent,
     SpecialistResult,
     SupervisorAgent,
     SynthesisResult,
@@ -359,6 +361,31 @@ def test_planner_escalates_advice_and_unsupported_metrics() -> None:
     assert advice.mandatory_escalation_reason
     assert performance.mandatory_escalation_reason
     assert performance.data_gaps
+
+
+def test_planner_routes_basel_guidance_to_documents_only_with_portfolio_context() -> None:
+    plan = QueryPlanner().create_plan(
+        QueryContext(
+            query_id="query-basel",
+            question="What are the key requirements in Basel guidance?",
+            portfolio_id=1,
+        )
+    )
+
+    assert plan.specialists == (DocumentRetrievalAgent.name,)
+
+
+def test_planner_routes_structured_risk_questions_to_risk_analyst() -> None:
+    plan = QueryPlanner().create_plan(
+        QueryContext(
+            query_id="query-risk",
+            question="What are the risk scores for this portfolio?",
+            portfolio_id=1,
+        )
+    )
+
+    assert PortfolioMarketAnalystAgent.name in plan.specialists
+    assert RiskPolicyAnalystAgent.name in plan.specialists
 
 
 def test_planner_hands_off_explicit_requests_for_human_assistance() -> None:

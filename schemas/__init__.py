@@ -2,6 +2,10 @@
 
 from .api import (
     APIModel,
+    AnswerContent,
+    AnswerFinding,
+    AnswerMetric,
+    AnswerRisk,
     AgentAskResponse,
     AssetRiskAssessment,
     Citation,
@@ -39,6 +43,10 @@ from .api import (
 
 __all__ = [
     "APIModel",
+    "AnswerContent",
+    "AnswerFinding",
+    "AnswerMetric",
+    "AnswerRisk",
     "AgentAskResponse",
     "AssetRiskAssessment",
     "Citation",

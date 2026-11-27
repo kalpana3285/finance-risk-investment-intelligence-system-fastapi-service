@@ -21,7 +21,9 @@ from fastapi import (
     UploadFile,
     status,
 )
+from slowapi.errors import RateLimitExceeded
 
+from agents.control_plane import QueryContext, QueryPlanner
 from schemas import (
     AgentAskResponse,
     EscalationDetailResponse,
@@ -43,6 +45,7 @@ from schemas import (
     QuerySubmissionResponse,
 )
 from security.auth import Principal, Role, require_any_role
+from security.rate_limit import limiter
 from services.api_service import (
     APIService,
     EscalationConflictError,
@@ -51,14 +54,19 @@ from services.api_service import (
 )
 from services.file_ingestion import (
     DOCUMENT_CHUNKS_TABLE,
+    SUPPORTED_FILE_TYPES,
     process_and_store_file,
 )
+from services.guardrails import GuardrailsValidator
 from services.langfuse_tracing import observation
+from tools.finance_tools import MAX_TOOL_CALLS_PER_REQUEST, bounded_tool_calls
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024
-ALLOWED_UPLOAD_EXTENSIONS = {".pdf", ".txt", ".md", ".markdown", ".html", ".htm"}
+MAX_TOOL_AGENT_STEPS = 12
+MAX_TOOL_AGENT_SECONDS = 90
+ALLOWED_UPLOAD_EXTENSIONS = set(SUPPORTED_FILE_TYPES)
 
 AnalystPrincipal = Annotated[
     Principal,
@@ -116,9 +124,13 @@ def _get_service(request: Request) -> APIService:
     responses={
         401: {"model": ErrorResponse},
         403: {"model": ErrorResponse},
+        422: {"model": ErrorResponse, "description": "Input rejected or human review is required."},
         503: {"model": ErrorResponse},
+        504: {"model": ErrorResponse, "description": "Tool-agent request deadline exceeded."},
+        429: {"model": ErrorResponse, "description": "Rate limit exceeded."},
     },
 )
+@limiter.limit("10/minute")
 async def ask_tool_enabled_agent(
     query: Annotated[str, Query(min_length=1, max_length=2000)],
     principal: FinanceAgentPrincipal,
@@ -138,33 +150,110 @@ async def ask_tool_enabled_agent(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="The tool-enabled finance agent is not configured.",
         )
+    input_decision = GuardrailsValidator.validate_input(query)
+    if not input_decision.allowed:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=input_decision.reason or "Query input is invalid.",
+        )
+    with observation(
+        name="tool-agent-financial-policy-guardrail",
+        as_type="guardrail",
+        input={"query_length_chars": len(query), "content_captured": False},
+        metadata={"validator": "deterministic_query_policy"},
+    ) as policy_span:
+        policy_plan = QueryPlanner().create_plan(
+            QueryContext(
+                query_id="tool-agent-policy-check",
+                question=query,
+                portfolio_id=None,
+                authorized_portfolio_ids=tuple(sorted(principal.portfolio_ids)),
+                all_portfolios_access=principal.all_portfolios_access,
+                principal_roles=tuple(sorted(role.value for role in principal.roles)),
+            )
+        )
+        if policy_span is not None:
+            policy_span.update(
+                output={
+                    "allowed": not bool(policy_plan.mandatory_escalation_reason),
+                    "requires_human_review": bool(
+                        policy_plan.mandatory_escalation_reason
+                    ),
+                    "intent": policy_plan.intent,
+                }
+            )
+    if policy_plan.mandatory_escalation_reason:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "This request requires FRIIS's human-review workflow. Submit it "
+                "through the research query endpoint."
+            ),
+        )
+    guardrails = getattr(request.app.state, "guardrails_validator", None)
+    if not isinstance(guardrails, GuardrailsValidator):
+        guardrails = GuardrailsValidator()
+    started_at = time.perf_counter()
     try:
         with observation(
             name="friis-tool-enabled-finance-agent",
             as_type="agent",
             input={"content_captured": False},
-            metadata={"principal_roles": list(principal.roles)},
+            metadata={
+                "principal_roles": list(principal.roles),
+                "maximum_tool_calls": MAX_TOOL_CALLS_PER_REQUEST,
+            },
         ) as trace:
-            response = agent.invoke(
-                {"messages": [{"role": "user", "content": query}]}
+            with bounded_tool_calls() as tool_budget:
+                response = await asyncio.wait_for(
+                    agent.ainvoke(
+                        {"messages": [{"role": "user", "content": query}]},
+                        config={"recursion_limit": MAX_TOOL_AGENT_STEPS},
+                    ),
+                    timeout=MAX_TOOL_AGENT_SECONDS,
+                )
+            messages = response.get("messages", []) if isinstance(response, dict) else []
+            final_answer = messages[-1].content if messages else ""
+            if not isinstance(final_answer, str) or not final_answer.strip():
+                raise ValueError("The finance agent returned no final response.")
+            output_decision = guardrails.validate_output(final_answer)
+            validated_response = AgentAskResponse(
+                query=query,
+                response=output_decision.sanitized_text,
             )
             if trace is not None:
-                messages = response.get("messages", []) if isinstance(response, dict) else []
                 trace.update(
                     output={
                         "status": "completed",
                         "message_count": len(messages),
+                        "tool_call_count": tool_budget.calls,
+                        "tool_call_budget_exceeded": tool_budget.budget_exceeded,
+                        "tool_result_count": sum(
+                            1 for message in messages
+                            if getattr(message, "type", None) == "tool"
+                        ),
+                        "tools_used": sorted(set(tool_budget.tool_names)),
+                        "verification": "response_schema_and_pii_checks_passed",
+                        "pii_redacted": output_decision.pii_detected,
+                        "duration_seconds": round(time.perf_counter() - started_at, 4),
                         "content_captured": False,
                     }
                 )
+    except TimeoutError as exc:
+        logger.warning(
+            "Tool-enabled finance agent timed out",
+            extra={"principal_roles": list(principal.roles)},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="The finance agent exceeded its time limit. Please try again.",
+        ) from exc
     except Exception as exc:  # pragma: no cover - infrastructure error handling.
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"The finance agent could not answer the request: {exc}",
+            detail="The finance agent could not complete the request. Please try again.",
         ) from exc
-    messages = response.get("messages", []) if isinstance(response, dict) else []
-    final_answer = messages[-1].content if messages else "No response generated."
-    return AgentAskResponse(query=query, response=final_answer)
+    return validated_response
 
 
 def _ensure_portfolio_access(principal: Principal, portfolio_id: int) -> None:
@@ -194,12 +283,15 @@ def _ensure_portfolio_access(principal: Principal, portfolio_id: int) -> None:
         403: {"model": ErrorResponse},
         422: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
+        429: {"model": ErrorResponse, "description": "Rate limit exceeded."},
     },
 )
+@limiter.limit("10/minute")
 async def submit_query(
     body: QueryRequest,
     principal: AnalystPrincipal,
     service: Annotated[APIService, Depends(_get_service)],
+    request: Request,
 ) -> QuerySubmissionResponse:
     """Queue a question for the research workflow and return its query ID."""
     if body.portfolio_id is not None:
@@ -399,7 +491,7 @@ async def update_escalation(
     tags=["Knowledge operations"],
     summary="Ingest a knowledge document",
     description=(
-        "Uploads a PDF, text, Markdown, or HTML document for synchronous chunking, "
+        "Uploads a PDF, DOCX, text, Markdown, or HTML document for synchronous chunking, "
         "embedding, and indexing. Maximum upload size is 10 MiB. Restricted to "
         "administrators and operators."
     ),
@@ -411,8 +503,10 @@ async def update_escalation(
         422: {"model": ErrorResponse},
         500: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
+        429: {"model": ErrorResponse, "description": "Rate limit exceeded."},
     },
 )
+@limiter.limit("5/minute")
 async def start_ingestion(
     principal: OperatorPrincipal,
     request: Request,

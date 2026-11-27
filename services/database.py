@@ -103,6 +103,7 @@ query_requests = Table(
     Column("principal_roles", JSON, nullable=False, default=list),
     Column("status", String(32), nullable=False, index=True),
     Column("answer", Text),
+    Column("answer_content", JSON),
     Column("citations", JSON, nullable=False, default=list),
     Column("limitations", JSON, nullable=False, default=list),
     Column("clarification_question", Text),
@@ -112,14 +113,15 @@ query_requests = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
-# Short-lived continuity state contains only explicit user questions. Assistant
-# answers and financial evidence are never written to this table.
+# Short-lived continuity state contains explicit user questions and the selected
+# portfolio scope. Assistant answers and financial evidence are not stored here.
 conversation_sessions = Table(
     "conversation_sessions",
     metadata,
     Column("owner_subject", String(255), primary_key=True),
     Column("session_id", String(128), primary_key=True),
     Column("user_questions", JSON, nullable=False, default=list),
+    Column("active_portfolio_id", Integer),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
@@ -309,6 +311,20 @@ def create_schema(engine: Engine) -> None:
                 connection.exec_driver_sql(
                     "ALTER TABLE query_requests ADD COLUMN principal_roles JSON NOT NULL DEFAULT '[]'"
                 )
+            if "answer_content" not in columns:
+                connection.exec_driver_sql(
+                    "ALTER TABLE query_requests ADD COLUMN answer_content JSON"
+                )
+            session_columns = {
+                row["name"]
+                for row in connection.exec_driver_sql(
+                    "PRAGMA table_info(conversation_sessions)"
+                ).mappings()
+            }
+            if "active_portfolio_id" not in session_columns:
+                connection.exec_driver_sql(
+                    "ALTER TABLE conversation_sessions ADD COLUMN active_portfolio_id INTEGER"
+                )
     elif engine.dialect.name == "postgresql":
         with engine.begin() as connection:
             connection.exec_driver_sql(
@@ -322,6 +338,12 @@ def create_schema(engine: Engine) -> None:
             )
             connection.exec_driver_sql(
                 "ALTER TABLE query_requests ADD COLUMN IF NOT EXISTS principal_roles JSON NOT NULL DEFAULT '[]'::json"
+            )
+            connection.exec_driver_sql(
+                "ALTER TABLE query_requests ADD COLUMN IF NOT EXISTS answer_content JSON"
+            )
+            connection.exec_driver_sql(
+                "ALTER TABLE conversation_sessions ADD COLUMN IF NOT EXISTS active_portfolio_id INTEGER"
             )
     if engine.dialect.name == "postgresql":
         with engine.begin() as connection:

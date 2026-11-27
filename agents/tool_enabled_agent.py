@@ -38,12 +38,13 @@ def create_finance_tool_agent(
         api_version=api_version,
         azure_deployment=deployment,
         temperature=0,
-        max_retries=1,
+        timeout=15,
+        max_retries=0,
     )
     tools = configure_finance_tools(engine)
     return create_agent(
         llm,
         tools=tools,
         system_prompt=SYSTEM_PROMPT,
-        debug=True,
+        debug=False,
     )
