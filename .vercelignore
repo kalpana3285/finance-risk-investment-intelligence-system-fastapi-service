@@ -2,7 +2,12 @@
 .venv/
 D:data/
 tests/
-evaluation/
+evaluation/golden_dataset_v1.json
+evaluation/guardrail_attack_dataset_v1.json
+evaluation/dataset_evaluation.py
+evaluation/slo_evaluation.py
+evaluation/langfuse/README.md
+evaluation/.DS_Store
 .ruff_cache/
 .test-cache/
 __pycache__/

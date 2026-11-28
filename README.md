@@ -103,9 +103,10 @@ standard 500 MB limit. On an eligible project with Fluid Compute and Active CPU
 enabled, set the Vercel project environment variable
 `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` for the deployment environments, then
 redeploy. Vercel's Large Functions beta supports bundles up to 5 GB. The
-`functions` configuration excludes local PostgreSQL data and non-runtime test
-and evaluation files; `.vercelignore` also keeps local environment files and
-development artifacts out of deployments.
+`functions` configuration excludes local PostgreSQL data, tests, and golden
+datasets. Runtime modules under `evaluation/langfuse/` remain in the bundle
+because the API imports them; `.vercelignore` excludes offline evaluators,
+local environment files, and development artifacts.
 
 Add these environment variables to the Vercel project for each environment:
 
@@ -113,9 +114,18 @@ Add these environment variables to the Vercel project for each environment:
 - `FRIIS_AUTH0_DOMAIN` and `FRIIS_AUTH0_API_AUDIENCE`: the Auth0 tenant and API identifier.
 - `FRIIS_AUTH0_SWAGGER_CLIENT_ID`: public Auth0 SPA client ID for Swagger's PKCE login.
 - `FRIIS_CORS_ALLOW_ORIGINS`: comma-separated exact frontend origins, for example
-  `https://project-3-finance-risk-investment-i.vercel.app`.
+  `https://kalpana3285.github.io` for the deployed GitHub Pages frontend (origins
+  do not include the repository path).
 - `FRIIS_AUTO_CREATE_SCHEMA=false`: apply reviewed database migrations separately.
 - `VERCEL_SUPPORT_LARGE_FUNCTIONS=1`: required while the Python function bundle exceeds 500 MB.
+- `LANGFUSE_ENABLED=true`, `LANGFUSE_PUBLIC_KEY`, and `LANGFUSE_SECRET_KEY` so
+  the app can load its required managed prompts; set `LANGFUSE_BASE_URL` if the
+  project does not use Langfuse Cloud.
+
+The managed prompts must exist with the `production` label. Current imports
+fetch prompts while the FastAPI module loads, so missing Langfuse credentials,
+unreachable Langfuse, or missing prompts can prevent every route (including
+`/health`) from starting and appear as a Vercel function invocation failure.
 
 After deploying, set `VITE_API_BASE_URL` in the frontend Vercel project to this
 backend's HTTPS deployment URL and redeploy the frontend. The backend currently
