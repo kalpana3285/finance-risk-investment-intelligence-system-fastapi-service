@@ -123,7 +123,7 @@ def service() -> DatabaseAPIService:
 async def test_database_service_persists_queries_and_enforces_owner_scope(service) -> None:
     submitted = await service.submit_query(
         ANALYST,
-        QueryRequest(question="Summarize risk", portfolio_id=1),
+        QueryRequest(question="Summarize risk", portfolio_id=1, session_id="session-abc"),
     )
     assert submitted.status == QueryStatus.QUEUED
 
@@ -131,6 +131,20 @@ async def test_database_service_persists_queries_and_enforces_owner_scope(servic
     assert retrieved is not None
     assert retrieved.status == QueryStatus.QUEUED
     assert retrieved.answer is None
+    assert retrieved.session_id == "session-abc"
+
+    trace_id = "a" * 32
+    trace_url = f"https://langfuse.example/project/project-123/traces/{trace_id}"
+    with service.engine.begin() as connection:
+        connection.execute(
+            update(query_requests)
+            .where(query_requests.c.query_id == submitted.query_id)
+            .values(trace_id=trace_id, trace_url=trace_url)
+        )
+    retrieved = await service.get_query(ANALYST, submitted.query_id)
+    assert retrieved is not None
+    assert retrieved.trace_id == trace_id
+    assert retrieved.trace_url == trace_url
 
     other_user = Principal(
         subject="auth0|other",

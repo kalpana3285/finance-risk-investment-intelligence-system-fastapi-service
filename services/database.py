@@ -104,6 +104,8 @@ query_requests = Table(
     Column("status", String(32), nullable=False, index=True),
     Column("answer", Text),
     Column("answer_content", JSON),
+    Column("trace_id", String(32)),
+    Column("trace_url", Text),
     Column("citations", JSON, nullable=False, default=list),
     Column("limitations", JSON, nullable=False, default=list),
     Column("clarification_question", Text),
@@ -316,6 +318,14 @@ def create_schema(engine: Engine) -> None:
                 connection.exec_driver_sql(
                     "ALTER TABLE query_requests ADD COLUMN answer_content JSON"
                 )
+            if "trace_id" not in columns:
+                connection.exec_driver_sql(
+                    "ALTER TABLE query_requests ADD COLUMN trace_id VARCHAR(32)"
+                )
+            if "trace_url" not in columns:
+                connection.exec_driver_sql(
+                    "ALTER TABLE query_requests ADD COLUMN trace_url TEXT"
+                )
             session_columns = {
                 row["name"]
                 for row in connection.exec_driver_sql(
@@ -342,6 +352,12 @@ def create_schema(engine: Engine) -> None:
             )
             connection.exec_driver_sql(
                 "ALTER TABLE query_requests ADD COLUMN IF NOT EXISTS answer_content JSON"
+            )
+            connection.exec_driver_sql(
+                "ALTER TABLE query_requests ADD COLUMN IF NOT EXISTS trace_id VARCHAR(32)"
+            )
+            connection.exec_driver_sql(
+                "ALTER TABLE query_requests ADD COLUMN IF NOT EXISTS trace_url TEXT"
             )
             connection.exec_driver_sql(
                 "ALTER TABLE conversation_sessions ADD COLUMN IF NOT EXISTS active_portfolio_id INTEGER"

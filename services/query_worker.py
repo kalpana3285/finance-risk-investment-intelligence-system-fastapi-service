@@ -38,6 +38,8 @@ from services.guardrails import (
     GuardrailsValidator,
 )
 from services.langfuse_tracing import (
+    get_current_trace_id,
+    get_trace_url,
     is_tracing_enabled,
     observation,
     record_scores,
@@ -199,8 +201,10 @@ class QueryWorker:
                     },
                     trace_context=trace_context,
             ) as trace:
-                    trace_created = trace is not None and trace_id is not None
+                    active_trace_id = get_current_trace_id() if trace is not None else None
+                    trace_created = active_trace_id is not None
                     if trace_created:
+                        trace_id = active_trace_id
                         logger.info(
                             "Langfuse query trace created",
                             extra={
@@ -353,7 +357,15 @@ class QueryWorker:
                 "query_status": result.status.value,
             },
         )
-        await asyncio.to_thread(self._persist_result, safe_query, result)
+        persisted_trace_id = trace_id if trace_created else None
+        trace_url = get_trace_url(persisted_trace_id)
+        await asyncio.to_thread(
+            self._persist_result,
+            safe_query,
+            result,
+            persisted_trace_id,
+            trace_url,
+        )
         if handoff_reason is not None:
             if self.handoff_email_sender is None:
                 logger.warning(
@@ -731,7 +743,13 @@ class QueryWorker:
                 )
             )
 
-    def _persist_result(self, query: dict[str, Any], result: Any) -> None:
+    def _persist_result(
+        self,
+        query: dict[str, Any],
+        result: Any,
+        trace_id: str | None = None,
+        trace_url: str | None = None,
+    ) -> None:
         now = _utcnow()
         with self.engine.begin() as connection:
             escalation_id = None
@@ -768,6 +786,8 @@ class QueryWorker:
                         if result.answer_content is not None
                         else None
                     ),
+                    trace_id=trace_id,
+                    trace_url=trace_url,
                     citations=[
                         item.model_dump(mode="json") for item in result.citations
                     ],

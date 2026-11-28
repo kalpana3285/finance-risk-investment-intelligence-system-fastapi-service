@@ -59,9 +59,12 @@ def test_query_contracts_validate_submission_and_terminal_responses() -> None:
         query_id="q-123",
         status=QueryStatus.COMPLETED,
         answer="The result is supported by the cited policy.",
+        trace_id="a" * 32,
+        trace_url="https://cloud.langfuse.com/project/project-123/traces/" + "a" * 32,
         citations=[citation],
     )
     assert result.citations[0].page_number == 2
+    assert result.trace_id == "a" * 32
     assert QueryResponse(
         query_id="q-124",
         status=QueryStatus.ESCALATED,

@@ -96,6 +96,38 @@ def is_tracing_enabled() -> bool:
     return _get_client() is not None
 
 
+def get_trace_url(trace_id: str | None) -> str | None:
+    """Return the SDK-generated trace URL for an existing trace, if available."""
+    if not trace_id:
+        return None
+    client = _get_client()
+    if client is None:
+        return None
+    try:
+        return client.get_trace_url(trace_id=trace_id)
+    except Exception as exc:  # noqa: BLE001 - UI links must not affect query results
+        logger.warning(
+            "Langfuse trace URL could not be generated",
+            extra={"error_type": type(exc).__name__},
+        )
+        return None
+
+
+def get_current_trace_id() -> str | None:
+    """Read the trace ID from the active Langfuse context, if one exists."""
+    client = _get_client()
+    if client is None:
+        return None
+    try:
+        return client.get_current_trace_id()
+    except Exception as exc:  # noqa: BLE001 - tracing context access is non-fatal
+        logger.warning(
+            "Langfuse current trace ID could not be read",
+            extra={"error_type": type(exc).__name__},
+        )
+        return None
+
+
 def fetch_prompt(
     *,
     name: str,

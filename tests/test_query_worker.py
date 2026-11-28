@@ -312,6 +312,16 @@ async def test_worker_scores_sanitized_result_on_its_langfuse_trace(
     )
     monkeypatch.setattr(
         query_worker_module,
+        "get_trace_url",
+        lambda selected_trace_id: f"https://langfuse.example/project/p-1/traces/{selected_trace_id}",
+    )
+    monkeypatch.setattr(
+        query_worker_module,
+        "get_current_trace_id",
+        lambda: query_id.replace("-", ""),
+    )
+    monkeypatch.setattr(
+        query_worker_module,
         "observation",
         lambda **kwargs: (
             observations.append(kwargs)
@@ -382,6 +392,8 @@ async def test_worker_scores_sanitized_result_on_its_langfuse_trace(
             select(query_requests).where(query_requests.c.query_id == query_id)
         ).mappings().one()
     assert query["status"] == QueryStatus.COMPLETED.value
+    assert query["trace_id"] == trace_id
+    assert query["trace_url"] == f"https://langfuse.example/project/p-1/traces/{trace_id}"
 
 
 @pytest.mark.asyncio

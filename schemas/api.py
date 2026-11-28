@@ -97,6 +97,11 @@ class QueryResponse(APIModel):
     status: QueryStatus
     answer: str | None = None
     answer_content: AnswerContent | None = None
+    session_id: str | None = None
+    trace_id: str | None = Field(
+        default=None, pattern=r"^[a-fA-F0-9]{32}$"
+    )
+    trace_url: str | None = None
     citations: list[Citation] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     clarification_question: str | None = None
