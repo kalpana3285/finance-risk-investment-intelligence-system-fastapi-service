@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 import tempfile
 import time
 from datetime import UTC, datetime
@@ -23,6 +24,8 @@ from fastapi import (
 )
 
 from agents.control_plane import QueryContext, QueryPlanner
+from evaluation.langfuse.config import ExperimentConfig
+from evaluation.langfuse.dataset_runner import run_hosted_experiment
 from schemas import (
     AgentAskResponse,
     ErrorResponse,
@@ -99,6 +102,7 @@ ReviewerPrincipal = Annotated[
 OperatorPrincipal = Annotated[
     Principal, Depends(require_any_role(Role.ADMIN, Role.OPERATOR))
 ]
+AdminPrincipal = Annotated[Principal, Depends(require_any_role(Role.ADMIN))]
 
 
 def _get_service(request: Request) -> APIService:
@@ -109,6 +113,63 @@ def _get_service(request: Request) -> APIService:
             detail="API service is not configured.",
         )
     return service
+
+
+@router.post(
+    "/api/v1/admin/evaluations/langfuse-hosted",
+    tags=["Evaluation"],
+    summary="Run the hosted Langfuse golden dataset",
+    description=(
+        "Runs the configured Langfuse dataset through the authenticated FRIIS "
+        "query API and records an SDK experiment. Restricted to administrators. "
+        "This operation may take several minutes and submits live research queries."
+    ),
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+)
+async def run_langfuse_hosted_evaluation(
+    principal: AdminPrincipal,
+    request: Request,
+) -> dict[str, object]:
+    """Run the configured hosted dataset with the caller's verified API token."""
+    authorization = request.headers.get("authorization", "")
+    scheme, separator, access_token = authorization.partition(" ")
+    if not separator or scheme.casefold() != "bearer" or not access_token.strip():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="A valid bearer access token is required.",
+        )
+    try:
+        config = ExperimentConfig.from_environment(
+            require_judge=True,
+            overrides={
+                "api_token": access_token.strip(),
+            },
+        )
+        if not os.getenv("FRIIS_EVALUATION_API_URL"):
+            raise RuntimeError("FRIIS_EVALUATION_API_URL is required for hosted runs")
+        return await asyncio.to_thread(
+            run_hosted_experiment,
+            config,
+            skip_judge=False,
+        )
+    except (RuntimeError, ValueError) as exc:
+        logger.error(
+            "Hosted Langfuse evaluation is not configured",
+            extra={"principal_subject": principal.subject, "error_type": type(exc).__name__},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Hosted dataset evaluation is not configured on this service.",
+        ) from exc
+    except Exception as exc:
+        logger.exception(
+            "Hosted Langfuse evaluation failed",
+            extra={"principal_subject": principal.subject, "error_type": type(exc).__name__},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The hosted Langfuse evaluation could not complete.",
+        ) from exc
 
 
 @router.get(

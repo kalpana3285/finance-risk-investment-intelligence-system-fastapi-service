@@ -390,6 +390,14 @@ excerpts. The prompt contracts are versioned in
 [`prompts/catalog.py`](./prompts/catalog.py); keep the expected risk label as a
 comparison target, not an instruction to copy.
 
+To execute the dataset hosted in Langfuse through the live authenticated FRIIS
+query API, use the separate SDK experiment runner documented in
+[`evaluation/langfuse/README.md`](./evaluation/langfuse/README.md):
+`python -m evaluation.langfuse.dataset_runner`. This does not replace the local
+SLO runner or the dataset uploader.
+Administrators can also launch a run from the UI sidebar, which calls
+`POST /api/v1/admin/evaluations/langfuse-hosted`.
+
 To run it:
 
 1. Review the golden labels with domain stakeholders. The runner seeds an

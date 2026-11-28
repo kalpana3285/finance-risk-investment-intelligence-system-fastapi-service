@@ -37,6 +37,12 @@ class FakeAuthenticator:
                 roles=frozenset({Role.OPERATOR}),
                 portfolio_ids=frozenset(),
             ),
+            "admin": Principal(
+                subject="admin-1",
+                roles=frozenset({Role.ADMIN}),
+                portfolio_ids=frozenset({1}),
+                all_portfolios_access=True,
+            ),
             "no-scope": Principal(
                 subject="analyst-no-scope",
                 roles=frozenset({Role.ANALYST}),
@@ -262,6 +268,51 @@ def test_query_routes_submit_and_retrieve_query(client: TestClient) -> None:
     assert result.status_code == 200
     assert result.json()["status"] == "processing"
     assert client.get("/api/v1/queries/missing", headers=_auth()).status_code == 404
+
+
+def test_hosted_evaluation_endpoint_is_admin_only(client: TestClient) -> None:
+    response = client.post(
+        "/api/v1/admin/evaluations/langfuse-hosted", headers=_auth("analyst")
+    )
+    assert response.status_code == 403
+
+
+def test_hosted_evaluation_endpoint_uses_admin_bearer_token(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import routes.api as api_routes
+
+    captured: dict[str, Any] = {}
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "public-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "secret-test")
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://azure.example")
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "azure-test")
+    monkeypatch.setenv("AZURE_OPENAI_API_VERSION", "2025-01-01")
+    monkeypatch.setenv("AZURE_OPENAI_JUDGE_DEPLOYMENT", "judge-test")
+    monkeypatch.setenv("FRIIS_EVALUATION_API_URL", "https://api.friis.example")
+
+    def fake_run(config: Any, *, skip_judge: bool) -> dict[str, object]:
+        captured["token"] = config.api_token
+        captured["api_url"] = config.api_url
+        captured["skip_judge"] = skip_judge
+        return {
+            "item_count": 50,
+            "results_count": 50,
+            "experiment_url": "https://langfuse.example/run",
+        }
+
+    monkeypatch.setattr(api_routes, "run_hosted_experiment", fake_run)
+    response = client.post(
+        "/api/v1/admin/evaluations/langfuse-hosted", headers=_auth("admin")
+    )
+
+    assert response.status_code == 200
+    assert captured == {
+        "token": "admin",
+        "api_url": "https://api.friis.example",
+        "skip_judge": False,
+    }
+    assert response.json()["results_count"] == 50
 
 
 def test_portfolio_routes_validate_role_scope_and_pagination(
