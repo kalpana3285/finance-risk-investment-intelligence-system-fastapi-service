@@ -2,7 +2,7 @@ from agents.control_plane import (
     EscalationPacket,
     OrchestrationResult,
 )
-from schemas import Citation, QueryStatus
+from schemas import AnswerContent, Citation, QueryStatus
 from services.guardrails import GuardrailsValidator
 
 
@@ -55,3 +55,33 @@ def test_output_guardrails_redact_answer_citations_and_escalation_text() -> None
     assert "[REDACTED]" in sanitized.escalation.requested_review
     assert any("redacted" in item.lower() for item in sanitized.limitations)
     assert sensitive_value not in repr(sanitized)
+
+
+def test_output_guardrails_preserve_markdown_newlines_and_table_rows() -> None:
+    markdown = (
+        "## Response Overview\n\n"
+        "| Metric | Value |\n"
+        "| --- | --- |\n"
+        "| Equity | 60% |\n\n"
+        "## Risks and considerations\n\n"
+        "- **Concentration** — Review the largest exposures."
+    )
+    result = OrchestrationResult(
+        status=QueryStatus.COMPLETED,
+        answer=markdown,
+        answer_content=AnswerContent(
+            status="success",
+            question="Summarize portfolio risk.",
+            executive_summary="## Response Overview\n\nEquities are 60%.",
+            answer=markdown,
+        ),
+    )
+
+    sanitized, pii_detected = GuardrailsValidator(pii_scanner=lambda text: text).sanitize_result(result)
+
+    assert not pii_detected
+    assert sanitized.answer == markdown
+    assert sanitized.answer_content is not None
+    assert sanitized.answer_content.answer == markdown
+    assert "| --- | --- |\n| Equity | 60% |" in sanitized.answer
+    assert "## Risks and considerations" in sanitized.answer

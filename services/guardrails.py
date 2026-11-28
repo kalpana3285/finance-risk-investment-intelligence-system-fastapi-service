@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_PII_PLACEHOLDER = re.compile(r"\s*<[A-Z][A-Z0-9_]*>\s*")
+_PII_PLACEHOLDER = re.compile(r"[ \t]*<[A-Z][A-Z0-9_]*>[ \t]*")
 _EMAIL_ADDRESS = re.compile(
     r"(?<![\w.+-])[\w.!#$%&'*+/=?^`{|}~-]+@"
     r"[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?"
@@ -22,7 +22,7 @@ _EMAIL_ADDRESS = re.compile(
     re.IGNORECASE,
 )
 _INTERNAL_DOCUMENT_REFERENCE = re.compile(
-    r"\bFRIIS[-_]DOC[-_]\d+(?:\s*<[A-Z][A-Z0-9_]*>)?\s*(?:\.\d+)?\b",
+    r"\bFRIIS[-_]DOC[-_]\d+(?:[ \t]*<[A-Z][A-Z0-9_]*>)?[ \t]*(?:\.\d+)?\b",
     re.IGNORECASE,
 )
 
@@ -113,10 +113,12 @@ class GuardrailsValidator:
             # implementation metadata and should not appear in the answer.
             clean_text = _PII_PLACEHOLDER.sub(" ", decision.sanitized_text)
             clean_text = _INTERNAL_DOCUMENT_REFERENCE.sub("", clean_text)
-            clean_text = re.sub(r"\(\s*\|\s*", "(", clean_text)
-            clean_text = re.sub(r"\s*\|\s*\)", ")", clean_text)
-            clean_text = re.sub(r"\s+([,.;:])", r"\1", clean_text)
-            clean_text = re.sub(r"\s{2,}", " ", clean_text).strip()
+            clean_text = re.sub(r"\([ \t]*\|[ \t]*", "(", clean_text)
+            clean_text = re.sub(r"[ \t]*\|[ \t]*\)", ")", clean_text)
+            clean_text = re.sub(r"[ \t]+([,.;:])", r"\1", clean_text)
+            # Whitespace is part of Markdown structure. Do not collapse it:
+            # newlines delimit headings, paragraphs, lists, and table rows.
+            clean_text = clean_text.strip(" \t")
             return clean_text
 
         citations = tuple(
