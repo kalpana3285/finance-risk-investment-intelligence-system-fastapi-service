@@ -112,6 +112,7 @@ def create_app(
             flush_langfuse()
 
     swagger_oauth = None
+    normalized_domain = ""
     if auth0_domain and auth0_api_audience and swagger_oauth_client_id:
         normalized_domain = (
             auth0_domain.strip().removeprefix("https://").removesuffix("/")

@@ -457,6 +457,7 @@ async def evaluate_dataset(
     async with httpx.AsyncClient(timeout=30.0) as api_client:
         for case in dataset["cases"]:
             case_started = time.perf_counter()
+            latency_seconds = 0.0
             api_result: dict[str, Any] | None = None
             try:
                 api_result, latency_seconds = await submit_and_wait(

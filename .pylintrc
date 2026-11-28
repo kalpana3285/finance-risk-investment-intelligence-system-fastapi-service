@@ -1,0 +1,32 @@
+[MAIN]
+py-version=3.12
+ignore=tests
+
+[MESSAGES CONTROL]
+# Ruff owns formatting and style checks. Keep Pylint focused on high-signal
+# correctness and unsafe-code diagnostics; several default inference rules are
+# incompatible with the Python 3.12 runtime and Pydantic/SQLAlchemy patterns here.
+disable=all
+enable=
+    syntax-error,
+    undefined-variable,
+    used-before-assignment,
+    undefined-loop-variable,
+    unused-import,
+    unused-variable,
+    duplicate-key,
+    unreachable,
+    pointless-statement,
+    eval-used,
+    exec-used,
+    dangerous-default-value,
+    bad-except-order,
+    catching-non-exception,
+    raising-bad-type,
+    return-in-init,
+    return-outside-function,
+    forgotten-debug-statement
+
+[REPORTS]
+score=yes
+reports=no

@@ -1,9 +1,13 @@
 """Keyword ranking and reciprocal-rank fusion for document retrieval."""
 
 from collections.abc import Hashable, Sequence
+from typing import TypeVar
 
 from llama_index.core.schema import TextNode
 from llama_index.retrievers.bm25 import BM25Retriever
+
+# Keep the legacy generic syntax so the configured Pylint version can parse it.
+Item = TypeVar("Item", bound=Hashable)
 
 
 def bm25_rank(
@@ -43,7 +47,7 @@ def bm25_rank_many(
     ]
 
 
-def reciprocal_rank_fusion[Item: Hashable](
+def reciprocal_rank_fusion(  # noqa: UP047
     rankings: Sequence[Sequence[Item]],
     top_k: int,
     *,

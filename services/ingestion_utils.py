@@ -98,9 +98,7 @@ def sectioned_pages(
     for text, page_number in pages:
         lines: list[str] = []
 
-        def flush(
-            page_lines: list[str] = lines, current_page: int = page_number
-        ) -> None:
+        def flush(page_lines: list[str], current_page: int) -> None:
             if page_lines:
                 blocks.append(
                     (
@@ -116,12 +114,12 @@ def sectioned_pages(
             if heading is None:
                 lines.append(line)
                 continue
-            flush()
+            flush(lines, page_number)
             level, title = heading
             hierarchy[:] = hierarchy[: level - 1]
             hierarchy.append(title)
             lines.append(line)
-        flush()
+        flush(lines, page_number)
     return [block for block in blocks if block[0]]
 
 

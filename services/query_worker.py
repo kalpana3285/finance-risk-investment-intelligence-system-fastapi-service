@@ -201,124 +201,124 @@ class QueryWorker:
                     },
                     trace_context=trace_context,
             ) as trace:
-                    active_trace_id = get_current_trace_id() if trace is not None else None
-                    trace_created = active_trace_id is not None
-                    if trace_created:
-                        trace_id = active_trace_id
-                        logger.info(
-                            "Langfuse query trace created",
-                            extra={
-                                "event": "query.trace.created",
-                                "query_id": query["query_id"],
-                                "trace_id": trace_id,
-                            },
+                active_trace_id = get_current_trace_id() if trace is not None else None
+                trace_created = active_trace_id is not None
+                if trace_created:
+                    trace_id = active_trace_id
+                    logger.info(
+                        "Langfuse query trace created",
+                        extra={
+                            "event": "query.trace.created",
+                            "query_id": query["query_id"],
+                            "trace_id": trace_id,
+                        },
+                    )
+                result = await self.supervisor_factory(traced_event_sink).run(context)
+                guardrail_started = time.perf_counter()
+                with observation(
+                    name="query-output-guardrail",
+                    as_type="guardrail",
+                    input={"citation_count": len(result.citations), "content_captured": False},
+                    metadata={"query_id": query["query_id"], "validator": "pii_sanitization"},
+                ) as guardrail_span:
+                    try:
+                        result, pii_detected = self.guardrails_validator.sanitize_result(
+                            result
                         )
-                    result = await self.supervisor_factory(traced_event_sink).run(context)
-                    guardrail_started = time.perf_counter()
-                    with observation(
-                        name="query-output-guardrail",
-                        as_type="guardrail",
-                        input={"citation_count": len(result.citations), "content_captured": False},
-                        metadata={"query_id": query["query_id"], "validator": "pii_sanitization"},
-                    ) as guardrail_span:
-                        try:
-                            result, pii_detected = self.guardrails_validator.sanitize_result(
-                                result
-                            )
-                        except Exception as exc:
-                            if guardrail_span is not None:
-                                guardrail_span.update(
-                                    output={"passed": False, "failure_category": type(exc).__name__}
-                                )
-                            raise
+                    except Exception as exc:
                         if guardrail_span is not None:
                             guardrail_span.update(
-                                output={"passed": True, "pii_redacted": pii_detected},
-                                metadata={
-                                    "duration_seconds": round(
-                                        time.perf_counter() - guardrail_started, 4
-                                    )
-                                },
+                                output={"passed": False, "failure_category": type(exc).__name__}
                             )
-                    if result.escalation is not None:
-                        question_decision = self.guardrails_validator.validate_output(
-                            context.question
-                        )
-                        if question_decision.pii_detected:
-                            safe_query = {
-                                **query,
-                                "question": question_decision.sanitized_text,
-                            }
-                            if PII_REDACTION_LIMITATION not in result.limitations:
-                                result = result.model_copy(
-                                    update={
-                                        "limitations": result.limitations
-                                        + (PII_REDACTION_LIMITATION,)
-                                    }
+                        raise
+                    if guardrail_span is not None:
+                        guardrail_span.update(
+                            output={"passed": True, "pii_redacted": pii_detected},
+                            metadata={
+                                "duration_seconds": round(
+                                    time.perf_counter() - guardrail_started, 4
                                 )
-                            pii_detected = True
+                            },
+                        )
+                if result.escalation is not None:
+                    question_decision = self.guardrails_validator.validate_output(
+                        context.question
+                    )
+                    if question_decision.pii_detected:
+                        safe_query = {
+                            **query,
+                            "question": question_decision.sanitized_text,
+                        }
+                        if PII_REDACTION_LIMITATION not in result.limitations:
+                            result = result.model_copy(
+                                update={
+                                    "limitations": result.limitations
+                                    + (PII_REDACTION_LIMITATION,)
+                                }
+                            )
+                        pii_detected = True
+                if pii_detected:
+                    logger.info(
+                        "Sensitive personal information was redacted from query output",
+                        extra={"query_id": query["query_id"]},
+                    )
+                quality_scores, quality_evaluation_failed = await self._evaluate_result_scores(
+                    query_id=query["query_id"],
+                    trace_id=trace_id,
+                    question=context.question,
+                    result=result,
+                )
+                result, handoff_reason, quality_threshold_failed = (
+                    self._apply_handoff_thresholds(
+                        question=context.question,
+                        result=result,
+                        quality_evaluation_failed=quality_evaluation_failed,
+                        quality_scores=quality_scores,
+                    )
+                )
+                if quality_threshold_failed:
+                    question_decision = self.guardrails_validator.validate_output(
+                        context.question
+                    )
+                    safe_query = {
+                        **query,
+                        "question": question_decision.sanitized_text,
+                    }
+                    if question_decision.pii_detected:
+                        pii_detected = True
+                        if PII_REDACTION_LIMITATION not in result.limitations:
+                            result = result.model_copy(
+                                update={
+                                    "limitations": result.limitations
+                                    + (PII_REDACTION_LIMITATION,)
+                                }
+                            )
                     if pii_detected:
                         logger.info(
                             "Sensitive personal information was redacted from query output",
                             extra={"query_id": query["query_id"]},
                         )
-                    quality_scores, quality_evaluation_failed = await self._evaluate_result_scores(
-                        query_id=query["query_id"],
-                        trace_id=trace_id,
-                        question=context.question,
-                        result=result,
+                if trace is not None:
+                    trace_output: dict[str, Any] = {
+                        "status": result.status.value,
+                        "citation_count": len(result.citations),
+                        "limitation_count": len(result.limitations),
+                        "requires_human_review": result.escalation is not None,
+                        "retry_count": workflow_retry_count,
+                        "duration_seconds": round(
+                            time.perf_counter() - processing_started, 4
+                        ),
+                    }
+                    if quality_scores is not None:
+                        trace_output["quality_scores"] = quality_scores
+                    trace_output["quality_evaluation_failed"] = quality_evaluation_failed
+                    trace.update(
+                        output=trace_output,
+                        metadata={
+                            "query_id": query["query_id"],
+                            "portfolio_id": query.get("portfolio_id"),
+                        },
                     )
-                    result, handoff_reason, quality_threshold_failed = (
-                        self._apply_handoff_thresholds(
-                            question=context.question,
-                            result=result,
-                            quality_evaluation_failed=quality_evaluation_failed,
-                            quality_scores=quality_scores,
-                        )
-                    )
-                    if quality_threshold_failed:
-                        question_decision = self.guardrails_validator.validate_output(
-                            context.question
-                        )
-                        safe_query = {
-                            **query,
-                            "question": question_decision.sanitized_text,
-                        }
-                        if question_decision.pii_detected:
-                            pii_detected = True
-                            if PII_REDACTION_LIMITATION not in result.limitations:
-                                result = result.model_copy(
-                                    update={
-                                        "limitations": result.limitations
-                                        + (PII_REDACTION_LIMITATION,)
-                                    }
-                                )
-                        if pii_detected:
-                            logger.info(
-                                "Sensitive personal information was redacted from query output",
-                                extra={"query_id": query["query_id"]},
-                            )
-                    if trace is not None:
-                        trace_output: dict[str, Any] = {
-                            "status": result.status.value,
-                            "citation_count": len(result.citations),
-                            "limitation_count": len(result.limitations),
-                            "requires_human_review": result.escalation is not None,
-                            "retry_count": workflow_retry_count,
-                            "duration_seconds": round(
-                                time.perf_counter() - processing_started, 4
-                            ),
-                        }
-                        if quality_scores is not None:
-                            trace_output["quality_scores"] = quality_scores
-                        trace_output["quality_evaluation_failed"] = quality_evaluation_failed
-                        trace.update(
-                            output=trace_output,
-                            metadata={
-                                "query_id": query["query_id"],
-                                "portfolio_id": query.get("portfolio_id"),
-                            },
-                        )
         except ControlPlaneError:
             logger.exception(
                 "Query control plane failed",
