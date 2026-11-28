@@ -10,6 +10,7 @@ import fitz
 from dotenv import load_dotenv
 from langchain_core.documents import Document
 from openai import APIError, AzureOpenAI
+
 from prompts.catalog import get_prompt
 
 logger = logging.getLogger(__name__)

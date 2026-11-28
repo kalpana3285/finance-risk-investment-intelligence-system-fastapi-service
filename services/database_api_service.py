@@ -52,9 +52,9 @@ from services.api_service import (
 )
 from services.database import (
     asset_risk_logs,
+    conversation_sessions,
     document_chunks,
     document_versions,
-    conversation_sessions,
     escalations,
     ingestion_run_items,
     ingestion_runs,
@@ -181,13 +181,13 @@ class DatabaseAPIService(APIService):
                     )
                 )
                 if request.session_id:
-                    values = dict(
-                        owner_subject=principal.subject,
-                        session_id=request.session_id,
-                        user_questions=(prior_questions + [request.question])[-6:],
-                        active_portfolio_id=active_portfolio_id,
-                        updated_at=now,
-                    )
+                    values = {
+                        "owner_subject": principal.subject,
+                        "session_id": request.session_id,
+                        "user_questions": (prior_questions + [request.question])[-6:],
+                        "active_portfolio_id": active_portfolio_id,
+                        "updated_at": now,
+                    }
                     if memory is None:
                         connection.execute(insert(conversation_sessions).values(**values))
                     else:

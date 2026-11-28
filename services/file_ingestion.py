@@ -16,8 +16,7 @@ from langchain_openai import AzureOpenAIEmbeddings
 from langchain_postgres import PGVector
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from sqlalchemy import delete, insert, select, update
-from sqlalchemy.engine import Engine
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import Engine, make_url
 
 from config.runtime import RuntimeSettings
 from schemas.api import IngestionStatus
@@ -29,21 +28,21 @@ from services.database import (
     ingestion_runs,
     source_documents,
 )
-from services.multimodal_processing import (
-    extract_pdf_supplemental_documents,
-    visual_processing_profile,
-)
 from services.document_loader import (
-    DocumentLoaderFactory,
     SUPPORTED_DOCUMENT_TYPES,
+    DocumentLoaderFactory,
     clean_document_text,
 )
-from services.langfuse_tracing import observation
 from services.ingestion_utils import (
     chunk_text_digest,
     load_reusable_chunk_vectors,
     remove_repeated_page_marginalia,
     section_path_at_offset,
+)
+from services.langfuse_tracing import observation
+from services.multimodal_processing import (
+    extract_pdf_supplemental_documents,
+    visual_processing_profile,
 )
 
 SUPPORTED_FILE_TYPES = SUPPORTED_DOCUMENT_TYPES
@@ -718,9 +717,12 @@ def _find_section_path(text: str, metadata: dict[str, object]) -> str | None:
         if heading:
             return heading.group(1).strip()
         normalized = line.strip()
-        if 4 <= len(normalized) <= 100 and normalized.upper() == normalized:
-            if any(character.isalpha() for character in normalized):
-                return normalized
+        if (
+            4 <= len(normalized) <= 100
+            and normalized.upper() == normalized
+            and any(character.isalpha() for character in normalized)
+        ):
+            return normalized
     return None
 
 

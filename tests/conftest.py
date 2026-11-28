@@ -1,7 +1,6 @@
 import importlib
 import os
 
-
 os.environ["LANGFUSE_ENABLED"] = "false"
 langfuse_tracing = importlib.import_module("services.langfuse_tracing")
 
@@ -42,9 +41,11 @@ class _TestManagedPrompt:
             return [
                 (
                     "system",
-                    "Test-managed instructions for untrusted data, faithfulness, "
-                    "correctness, answer_relevance, usefulness, context_precision, "
-                    "and risk classification accuracy.",
+                    (
+                        "Test-managed instructions for untrusted data, faithfulness, "
+                        "correctness, answer_relevance, usefulness, context_precision, "
+                        "and risk classification accuracy."
+                    ),
                 ),
                 ("human", "{" + variable + "}"),
             ]

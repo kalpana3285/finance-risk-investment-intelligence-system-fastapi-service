@@ -1,4 +1,3 @@
-import pytest
 
 from handoff import handoff_service
 

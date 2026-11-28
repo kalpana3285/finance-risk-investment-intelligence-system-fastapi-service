@@ -15,6 +15,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _PII_PLACEHOLDER = re.compile(r"\s*<[A-Z][A-Z0-9_]*>\s*")
+_EMAIL_ADDRESS = re.compile(
+    r"(?<![\w.+-])[\w.!#$%&'*+/=?^`{|}~-]+@"
+    r"[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?"
+    r"(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+",
+    re.IGNORECASE,
+)
 _INTERNAL_DOCUMENT_REFERENCE = re.compile(
     r"\bFRIIS[-_]DOC[-_]\d+(?:\s*<[A-Z][A-Z0-9_]*>)?\s*(?:\.\d+)?\b",
     re.IGNORECASE,
@@ -314,6 +320,10 @@ class GuardrailsValidator:
         anonymizer = AnonymizerEngine()
 
         def scan(text: str) -> str:
+            # Presidio's email recognizer validates domains using tldextract,
+            # which may try to download the public suffix list. Redact email
+            # addresses locally first so output validation stays offline.
+            text = _EMAIL_ADDRESS.sub("<EMAIL_ADDRESS>", text)
             analyzer_results = analyzer.analyze(
                 text=text,
                 entities=list(PII_ENTITIES),

@@ -28,13 +28,15 @@ def test_process_and_store_file_runs_langchain_pipeline(
     loaded_documents = [Document(page_content=file_path.read_text(encoding="utf-8"))]
     captured: dict[str, Any] = {}
 
-    class FakeTextLoader:
-        def __init__(self, path: str, *, encoding: str) -> None:
-            assert path == str(file_path)
-            assert encoding == "utf-8"
-
-        def load(self) -> list[Document]:
-            return loaded_documents
+    class FakeDocumentLoaderFactory:
+        def load(self, path: Path, *, filename: str | None = None):
+            assert path == file_path
+            assert filename == "source.txt"
+            return SimpleNamespace(
+                documents=loaded_documents,
+                file_type="text",
+                content_sha256="test-content-digest",
+            )
 
     class FakeVectorStore:
         def __init__(self, **kwargs: Any) -> None:
@@ -47,7 +49,11 @@ def test_process_and_store_file_runs_langchain_pipeline(
             captured["ids"] = ids
             return ids
 
-    monkeypatch.setattr(file_ingestion, "TextLoader", FakeTextLoader)
+    monkeypatch.setattr(
+        file_ingestion,
+        "DocumentLoaderFactory",
+        FakeDocumentLoaderFactory,
+    )
     monkeypatch.setattr(
         file_ingestion,
         "RuntimeSettings",
@@ -199,12 +205,15 @@ def test_process_and_store_pdf_indexes_tables_and_visual_captions(
     )
     captured: dict[str, Any] = {}
 
-    class FakePDFLoader:
-        def __init__(self, path: str) -> None:
-            assert path == str(file_path)
-
-        def load(self) -> list[Document]:
-            return [Document(page_content="Investment risk overview")]
+    class FakeDocumentLoaderFactory:
+        def load(self, path: Path, *, filename: str | None = None):
+            assert path == file_path
+            assert filename == "source.pdf"
+            return SimpleNamespace(
+                documents=[Document(page_content="Investment risk overview")],
+                file_type="pdf",
+                content_sha256="test-pdf-digest",
+            )
 
     class FakeVectorStore:
         def __init__(self, **kwargs: Any) -> None:
@@ -216,7 +225,11 @@ def test_process_and_store_pdf_indexes_tables_and_visual_captions(
             captured["documents"] = documents
             return ids
 
-    monkeypatch.setattr(file_ingestion, "PyPDFLoader", FakePDFLoader)
+    monkeypatch.setattr(
+        file_ingestion,
+        "DocumentLoaderFactory",
+        FakeDocumentLoaderFactory,
+    )
     monkeypatch.setattr(
         file_ingestion,
         "extract_pdf_supplemental_documents",

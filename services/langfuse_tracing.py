@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from typing import Any, Iterator, Literal, Mapping
+from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 _client: Any | None = None
@@ -21,7 +22,7 @@ class _SafeSpan:
     def update(self, **kwargs: Any) -> None:
         try:
             self._span.update(**kwargs)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - tracing exporter failures must not affect responses
             logger.warning(
                 "Langfuse observation update failed",
                 extra={"observation_name": self._name, "error_type": type(exc).__name__},
@@ -33,7 +34,7 @@ def _safe_context(context: Any, *, name: str) -> Iterator[Any]:
     """Keep SDK exporter/context errors from changing application behavior."""
     try:
         value = context.__enter__()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - tracing context failures are non-fatal
         logger.warning(
             "Langfuse context could not be started",
             extra={"observation_name": name, "error_type": type(exc).__name__},
@@ -45,7 +46,7 @@ def _safe_context(context: Any, *, name: str) -> Iterator[Any]:
     except BaseException as exc:
         try:
             context.__exit__(type(exc), exc, exc.__traceback__)
-        except Exception as tracing_exc:
+        except Exception as tracing_exc:  # noqa: BLE001 - preserve the original workflow exception
             logger.warning(
                 "Langfuse context could not be closed",
                 extra={"observation_name": name, "error_type": type(tracing_exc).__name__},
@@ -54,7 +55,7 @@ def _safe_context(context: Any, *, name: str) -> Iterator[Any]:
     else:
         try:
             context.__exit__(None, None, None)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - exporter shutdown failures are non-fatal
             logger.warning(
                 "Langfuse context could not be closed",
                 extra={"observation_name": name, "error_type": type(exc).__name__},
@@ -82,7 +83,7 @@ def _get_client() -> Any | None:
         from langfuse import get_client
 
         _client = get_client()
-    except Exception as exc:  # tracing must never stop FRIIS workflows
+    except Exception as exc:  # noqa: BLE001 - tracing must never stop FRIIS workflows
         logger.warning(
             "Langfuse initialization failed; tracing disabled",
             extra={"error_type": type(exc).__name__},
@@ -196,7 +197,7 @@ def observation(
         kwargs["trace_context"] = trace_context
     try:
         context = client.start_as_current_observation(**kwargs)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - trace attribute failures are non-fatal
         logger.warning(
             "Langfuse observation failed",
             extra={"observation_name": name, "error_type": type(exc).__name__},
@@ -225,7 +226,7 @@ def trace_attributes(
             tags=tags,
             metadata=metadata,
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - trace attribute SDK failures are non-fatal
         logger.warning(
             "Langfuse trace attributes failed",
             extra={"error_type": type(exc).__name__},
@@ -255,7 +256,7 @@ def record_scores(
                 data_type="NUMERIC",
                 metadata=metadata or {},
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - score export failures must not affect answers
             logger.warning(
                 "Langfuse score creation failed",
                 extra={
@@ -270,7 +271,7 @@ def flush() -> None:
     if client is not None:
         try:
             client.flush()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - flush failures must not affect shutdown
             logger.warning(
                 "Langfuse flush failed", extra={"error_type": type(exc).__name__}
             )

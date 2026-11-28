@@ -38,11 +38,11 @@ def load_golden_dataset(
         dataset = json.load(dataset_file)
 
     if not isinstance(dataset, dict):
-        raise ValueError("The golden dataset must be a JSON object.")
+        raise TypeError("The golden dataset must be a JSON object.")
 
     cases = dataset.get("cases")
     if not isinstance(cases, list):
-        raise ValueError("The golden dataset must contain a cases list.")
+        raise TypeError("The golden dataset must contain a cases list.")
     if len(cases) != dataset.get("case_count"):
         raise ValueError(
             "Golden dataset case_count does not match the number of cases."
@@ -62,7 +62,7 @@ def load_golden_dataset(
     case_ids: list[str] = []
     for case in cases:
         if not isinstance(case, dict):
-            raise ValueError("Every golden dataset case must be a JSON object.")
+            raise TypeError("Every golden dataset case must be a JSON object.")
         missing_fields = required_fields - case.keys()
         if missing_fields:
             raise ValueError(

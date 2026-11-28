@@ -1,14 +1,14 @@
-import os
+import datetime
 import logging
 import math
-import smtplib
-import datetime
+import os
 import secrets
+import smtplib
 from email.mime.text import MIMEText
-from typing import Dict, Any, Optional
-from llama_index.core.settings import Settings
-from dotenv import load_dotenv
+from typing import Any
 
+from dotenv import load_dotenv
+from llama_index.core.settings import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -17,18 +17,18 @@ FAITHFULNESS_THRESHOLD = 0.6
 RELEVANCE_THRESHOLD = 0.5
 CONFIDENCE_THRESHOLD = 40  # 0-100 scale
 
-def generate_handoff_reference_id(now: Optional[datetime.datetime] = None) -> str:
+def generate_handoff_reference_id(now: datetime.datetime | None = None) -> str:
     """Generate a unique handoff reference ID."""
     now = now or datetime.datetime.now(datetime.UTC)
     return f"HO-{now.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3).upper()}"
 
 
 def evaluate_score(
-    faithfulness: Optional[float],
-    relevance: Optional[float],
+    faithfulness: float | None,
+    relevance: float | None,
     user_question: str,
     no_chunks: bool
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Determines if the system should escalate based on evaluation scores.
     
@@ -60,7 +60,7 @@ def evaluate_score(
     return {"trigger": False}
 
 
-def evaluate_confidence_value(confidence: float) -> Dict[str, Any]:
+def evaluate_confidence_value(confidence: float) -> dict[str, Any]:
     """Apply the configured handoff threshold to a normalized 0-1 score."""
     if not math.isfinite(confidence) or not 0 <= confidence <= 1:
         raise ValueError("Confidence must be a finite score between 0 and 1.")
@@ -79,7 +79,7 @@ def evaluate_confidence_value(confidence: float) -> Dict[str, Any]:
     return {"trigger": False, "confidence": confidence_score}
 
 
-async def evaluate_confidence_score(answer: str) -> Dict[str, Any]:
+async def evaluate_confidence_score(answer: str) -> dict[str, Any]:
     """
     Evaluate LLM confidence score for the generated answer and determine if handoff should be triggered.
     
@@ -101,7 +101,7 @@ async def evaluate_confidence_score(answer: str) -> Dict[str, Any]:
     return evaluate_confidence_value(confidence_score / 100)
 
 
-async def evaluate_explicit_user_request(message: str) -> Dict[str, Any]:
+async def evaluate_explicit_user_request(message: str) -> dict[str, Any]:
     """
     LLM-based classifier for explicit user request or frustration.
     
@@ -128,7 +128,7 @@ Message: "{message}"
     
     return {"trigger": False}
 
-def send_handoff_email(context: Dict[str, Any]):
+def send_handoff_email(context: dict[str, Any]):
     """Send CLEAN, Sprint Master–aligned human handoff email."""
     load_dotenv()
     smtp_host = os.getenv("SMTP_HOST")
@@ -202,5 +202,5 @@ Conversation Flow:
             server.login(smtp_username, smtp_password)
             server.sendmail(email_from, email_to, msg.as_string())
         logger.info("Human handoff email sent successfully.")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - SMTP/network failures must not break query processing
         logger.error(f"Failed to send handoff email: {e}")

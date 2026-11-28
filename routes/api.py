@@ -21,18 +21,17 @@ from fastapi import (
     UploadFile,
     status,
 )
-from slowapi.errors import RateLimitExceeded
 
 from agents.control_plane import QueryContext, QueryPlanner
 from schemas import (
     AgentAskResponse,
+    ErrorResponse,
     EscalationDetailResponse,
     EscalationListQuery,
     EscalationListResponse,
     EscalationStatus,
     EscalationUpdateRequest,
     EscalationUpdateResponse,
-    ErrorResponse,
     FileIngestionResponse,
     HealthResponse,
     HealthStatus,
@@ -635,7 +634,6 @@ async def start_ingestion(
                 "file_type": suffix.lstrip("."),
                 "chunk_size": chunk_size,
                 "chunk_overlap": chunk_overlap,
-                "ingestion_id": ingestion_id,
                 "storage_table": DOCUMENT_CHUNKS_TABLE,
             },
         )

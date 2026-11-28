@@ -22,8 +22,8 @@ from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
-from schemas import AnswerContent, Citation, HandoffEvidence, QueryStatus
 from prompts.catalog import get_prompt
+from schemas import AnswerContent, Citation, HandoffEvidence, QueryStatus
 from services.database import (
     asset_risk_logs,
     document_chunks,
@@ -36,13 +36,13 @@ from services.database import (
 )
 from services.embeddings import EmbeddingProvider, EmbeddingProviderError
 from services.fusion_retrieval import bm25_rank_many
+from services.langfuse_tracing import observation
 from services.query_expansion import expand_retrieval_query
 from services.retrieval_pipeline import (
     HybridRetrievalPipeline,
     RankedRetrieval,
     Reranker,
 )
-from services.langfuse_tracing import observation
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +72,7 @@ MAX_SPECIALISTS = 3
 MAX_EVIDENCE_ITEMS = 12
 MAX_EVIDENCE_CHARS = 1600
 MAX_AGENT_SECONDS = 40.0
-MAX_SYNTHESIS_SECONDS = 20.0
+MAX_SYNTHESIS_SECONDS = 45.0
 MAX_RESULT_EVALUATION_SECONDS = 15.0
 # A specialist gets its initial attempt plus two bounded retries. The workflow
 # deadline covers a leaf, a dependent manager, specialist retries, and synthesis.
@@ -1108,7 +1108,10 @@ class AzureSynthesisAgent:
     ) -> None:
         if not all((endpoint, api_key, api_version, deployment)):
             raise ValueError("Azure OpenAI synthesis settings are required")
+        if not 0 < timeout_seconds <= MAX_SYNTHESIS_SECONDS:
+            raise ValueError("Synthesis timeout must be within the bounded limit")
         self.deployment = deployment
+        self.timeout_seconds = timeout_seconds
         self.evaluator_deployment = evaluator_deployment or deployment
         chat_model_options: dict[str, Any] = {
             "azure_endpoint": endpoint,
@@ -1192,7 +1195,7 @@ class AzureSynthesisAgent:
                             ),
                         ]
                     ),
-                    timeout=MAX_SYNTHESIS_SECONDS,
+                    timeout=self.timeout_seconds,
                 )
                 usage = getattr(response, "usage_metadata", None) or {}
                 if span is not None:
@@ -1392,7 +1395,7 @@ class HuggingFaceSynthesisAgent(AzureSynthesisAgent):
             api_key=api_key,
             api_version=api_version,
             deployment=evaluator_deployment,
-            timeout_seconds=MAX_RESULT_EVALUATION_SECONDS,
+            timeout_seconds=timeout_seconds,
         )
         self._evaluator_client = self._client
         self.evaluator_deployment = evaluator_deployment
@@ -1643,7 +1646,7 @@ class SupervisorAgent:
             raise ControlPlaneError(
                 "Synthesis timed out and no evidence was available for a safe fallback."
             ) from exc
-        except (ControlPlaneError, TimeoutError) as first_error:
+        except ControlPlaneError as first_error:
             if not allow_correction:
                 raise ControlPlaneError(
                     "Synthesis failed after the workflow correction budget was used."
@@ -1672,9 +1675,9 @@ class SupervisorAgent:
                     ),
                     timeout=MAX_SYNTHESIS_SECONDS,
                 )
-            except (SynthesisTimeoutError, TimeoutError) as exc:
+            except (SynthesisTimeoutError, TimeoutError):
                 return _extractive_synthesis_fallback(context, evidence)
-            except (ControlPlaneError, TimeoutError) as second_error:
+            except ControlPlaneError as second_error:
                 if workflow_state is not None:
                     workflow_state.review_context.setdefault(
                         "validation_errors", []

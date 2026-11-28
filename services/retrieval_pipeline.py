@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 import logging
 import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from langchain_core.documents import Document
@@ -143,7 +143,7 @@ class HybridRetrievalPipeline:
                                 "duration_seconds": round(rerank_duration, 4)
                             },
                         )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - keep fused retrieval when optional reranking fails
                 reranker_failure = type(exc).__name__
                 rerank_duration = time.perf_counter() - rerank_started
                 logger.warning(

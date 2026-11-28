@@ -1,12 +1,12 @@
 """Public request and response schemas for the FRIIS backend."""
 
 from .api import (
-    APIModel,
+    AgentAskResponse,
     AnswerContent,
     AnswerFinding,
     AnswerMetric,
     AnswerRisk,
-    AgentAskResponse,
+    APIModel,
     AssetRiskAssessment,
     Citation,
     ErrorResponse,
@@ -43,11 +43,11 @@ from .api import (
 
 __all__ = [
     "APIModel",
+    "AgentAskResponse",
     "AnswerContent",
     "AnswerFinding",
     "AnswerMetric",
     "AnswerRisk",
-    "AgentAskResponse",
     "AssetRiskAssessment",
     "Citation",
     "ErrorResponse",

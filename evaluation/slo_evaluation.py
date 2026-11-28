@@ -472,7 +472,7 @@ async def evaluate_dataset(
                     case=case,
                     result=api_result,
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - record individual evaluation failures and continue the report
                 observed_route = planned_route(case)
                 if api_result is None:
                     latency_seconds = time.perf_counter() - case_started
@@ -1682,7 +1682,7 @@ async def _run(args: argparse.Namespace) -> int:
             if not langfuse_client.auth_check():
                 raise RuntimeError("Langfuse authentication check failed.")
             trace_id = publish_offline_scores(langfuse_client, dataset, report)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - report optional Langfuse publication failure
             report["langfuse"] = {
                 "published": False,
                 "error_type": type(exc).__name__,

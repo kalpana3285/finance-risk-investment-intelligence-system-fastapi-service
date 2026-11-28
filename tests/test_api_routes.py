@@ -1,7 +1,7 @@
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pytest
 from fastapi.testclient import TestClient
@@ -589,7 +589,7 @@ def test_swagger_token_endpoint_exchanges_code_with_auth0(
         def __init__(self, *, timeout: float) -> None:
             assert timeout == 5.0
 
-        async def __aenter__(self) -> "MockAuth0Client":
+        async def __aenter__(self) -> Self:
             return self
 
         async def __aexit__(self, *_: object) -> None:

@@ -37,7 +37,11 @@ ENV_KEYS = (
     "AZURE_OPENAI_API_VERSION",
     "AZURE_OPENAI_EMBEDDING_DEPLOYMENT",
     "AZURE_OPENAI_LLM_DEPLOYMENT",
+    "AZURE_OPENAI_SYNTHESIS_DEPLOYMENT",
     "AZURE_OPENAI_JUDGE_DEPLOYMENT",
+    "FRIIS_SYNTHESIS_PROVIDER",
+    "HF_TOKEN",
+    "HF_SYNTHESIS_MODEL",
 )
 
 
@@ -117,6 +121,59 @@ def test_runtime_settings_load_auth0_configuration_from_env_file(
     assert settings.auto_create_schema is True
     assert settings.query_worker_ready is False
     assert settings.azure_openai_judge_deployment == "strong-judge"
+
+
+def test_runtime_selects_huggingface_synthesis_from_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_file = tmp_path / "huggingface.env"
+    env_file.write_text(
+        "FRIIS_DATABASE_URL=sqlite:///./test.db\n"
+        "FRIIS_AUTH0_DOMAIN=tenant.example.auth0.com\n"
+        "FRIIS_AUTH0_API_AUDIENCE=https://api.example.test\n"
+        "FRIIS_QUERY_WORKER_ENABLED=true\n"
+        "AZURE_OPENAI_ENDPOINT=https://example.openai.azure.com\n"
+        "AZURE_OPENAI_API_KEY=test-azure-key\n"
+        "AZURE_OPENAI_API_VERSION=2024-06-01\n"
+        "AZURE_OPENAI_EMBEDDING_DEPLOYMENT=embeddings\n"
+        "AZURE_OPENAI_LLM_DEPLOYMENT=judge\n"
+        "FRIIS_SYNTHESIS_PROVIDER=huggingface\n"
+        "HF_TOKEN=test-hf-token\n"
+        "HF_SYNTHESIS_MODEL=openai/gpt-oss-20b\n"
+    )
+    for key in ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+
+    settings = RuntimeSettings.from_environment(env_file)
+
+    assert settings.synthesis_provider == "huggingface"
+    assert settings.hf_token == "test-hf-token"
+    assert settings.hf_synthesis_model == "openai/gpt-oss-20b"
+    assert settings.azure_openai_embedding_deployment == "embeddings"
+    assert settings.azure_openai_judge_deployment == ""
+
+
+def test_runtime_requires_huggingface_token_when_query_worker_is_enabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_file = tmp_path / "missing-hf-token.env"
+    env_file.write_text(
+        "FRIIS_DATABASE_URL=sqlite:///./test.db\n"
+        "FRIIS_AUTH0_DOMAIN=tenant.example.auth0.com\n"
+        "FRIIS_AUTH0_API_AUDIENCE=https://api.example.test\n"
+        "FRIIS_QUERY_WORKER_ENABLED=true\n"
+        "AZURE_OPENAI_ENDPOINT=https://example.openai.azure.com\n"
+        "AZURE_OPENAI_API_KEY=test-azure-key\n"
+        "AZURE_OPENAI_API_VERSION=2024-06-01\n"
+        "AZURE_OPENAI_EMBEDDING_DEPLOYMENT=embeddings\n"
+        "AZURE_OPENAI_LLM_DEPLOYMENT=judge\n"
+        "FRIIS_SYNTHESIS_PROVIDER=huggingface\n"
+    )
+    for key in ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+
+    with pytest.raises(RuntimeError, match="HF_TOKEN"):
+        RuntimeSettings.from_environment(env_file)
 
 
 def test_runtime_resolves_documents_root_from_project_directory(

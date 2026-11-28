@@ -13,6 +13,7 @@ from agents.control_plane import (
     QueryResultQualityScores,
 )
 from schemas import Citation, QueryStatus
+from services import query_worker as query_worker_module
 from services.database import (
     escalations,
     metadata,
@@ -20,7 +21,6 @@ from services.database import (
     query_workflow_events,
 )
 from services.guardrails import GuardrailsValidator
-from services import query_worker as query_worker_module
 from services.query_worker import QueryWorker
 
 
@@ -465,7 +465,7 @@ async def test_worker_escalates_low_scores_and_emails_only_review_metadata(
 
 
 @pytest.mark.asyncio
-async def test_worker_keeps_result_when_quality_evaluation_fails(
+async def test_worker_escalates_when_quality_evaluation_fails(
     engine, monkeypatch, caplog
 ):
     query_id = _insert_query(engine)
@@ -496,14 +496,13 @@ async def test_worker_keeps_result_when_quality_evaluation_fails(
         "trace_attributes",
         lambda **_kwargs: nullcontext(),
     )
+    handoff_contexts = []
     worker = QueryWorker(
         engine,
         lambda sink: FakeSupervisor(result, sink),
         guardrails_validator=GuardrailsValidator(pii_scanner=lambda text: text),
         result_evaluator=failing_evaluator,
-        handoff_email_sender=lambda context: pytest.fail(
-            f"Failed quality evaluation unexpectedly triggered email: {context}"
-        ),
+        handoff_email_sender=handoff_contexts.append,
     )
 
     assert await worker.run_once()
@@ -512,7 +511,9 @@ async def test_worker_keeps_result_when_quality_evaluation_fails(
         query = connection.execute(
             select(query_requests).where(query_requests.c.query_id == query_id)
         ).mappings().one()
-    assert query["status"] == QueryStatus.COMPLETED.value
+    assert query["status"] == QueryStatus.ESCALATED.value
+    assert len(handoff_contexts) == 1
+    assert "quality evaluation failed" in handoff_contexts[0]["trigger_reason"].lower()
     assert "Query result quality evaluation failed" in caplog.text
 
 

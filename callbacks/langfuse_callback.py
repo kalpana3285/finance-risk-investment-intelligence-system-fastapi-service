@@ -8,7 +8,7 @@ class LangfuseCallbackManager:
 
     def get_callback_handler(self, **_kwargs: object) -> None:
         """Return no auto-capture handler; use explicit observations instead."""
-        return None
+        return
 
     def flush(self) -> None:
         """Export pending observations during orderly shutdown."""

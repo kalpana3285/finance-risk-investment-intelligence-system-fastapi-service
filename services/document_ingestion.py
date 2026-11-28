@@ -3,13 +3,13 @@
 import asyncio
 import logging
 import math
+import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
-import re
-import unicodedata
 from uuid import NAMESPACE_URL, uuid5
 
 from langchain_community.document_loaders import PyPDFLoader
@@ -30,17 +30,17 @@ from services.database import (
     source_documents,
 )
 from services.embeddings import EmbeddingProvider, EmbeddingProviderError
-from services.multimodal_processing import (
-    MultimodalProcessingError,
-    extract_pdf_supplemental_documents,
-    visual_processing_profile,
-)
-from services.langfuse_tracing import observation
 from services.ingestion_utils import (
     chunk_text_digest,
     load_reusable_chunk_vectors,
     remove_repeated_page_marginalia,
     sectioned_pages,
+)
+from services.langfuse_tracing import observation
+from services.multimodal_processing import (
+    MultimodalProcessingError,
+    extract_pdf_supplemental_documents,
+    visual_processing_profile,
 )
 
 logger = logging.getLogger(__name__)

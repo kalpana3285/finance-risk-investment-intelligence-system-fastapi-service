@@ -6,8 +6,8 @@ fetch approved portfolio, risk, and market data without mutating the system.
 
 from __future__ import annotations
 
-import json
 import contextvars
+import json
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field

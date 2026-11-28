@@ -98,16 +98,18 @@ def sectioned_pages(
     for text, page_number in pages:
         lines: list[str] = []
 
-        def flush() -> None:
-            if lines:
+        def flush(
+            page_lines: list[str] = lines, current_page: int = page_number
+        ) -> None:
+            if page_lines:
                 blocks.append(
                     (
-                        "\n".join(lines).strip(),
-                        page_number,
+                        "\n".join(page_lines).strip(),
+                        current_page,
                         " > ".join(hierarchy) or None,
                     )
                 )
-                lines.clear()
+                page_lines.clear()
 
         for line in text.splitlines():
             heading = _heading(line)

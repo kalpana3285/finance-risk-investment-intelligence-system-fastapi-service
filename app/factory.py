@@ -17,8 +17,8 @@ from sqlalchemy.engine import make_url
 
 from agents.control_plane import (
     AzureSynthesisAgent,
-    HuggingFaceSynthesisAgent,
     DocumentRetrievalAgent,
+    HuggingFaceSynthesisAgent,
     PortfolioMarketAnalystAgent,
     RiskPolicyAnalystAgent,
     SupervisorAgent,
@@ -34,6 +34,7 @@ from schemas import ErrorResponse
 from security.auth import Auth0Authenticator, Authenticator
 from security.rate_limit import limiter
 from services.api_service import APIService
+from services.cross_encoder_reranker import CrossEncoderReranker
 from services.database import create_schema
 from services.database_api_service import DatabaseAPIService
 from services.document_ingestion import (
@@ -42,7 +43,6 @@ from services.document_ingestion import (
 )
 from services.embeddings import AzureOpenAIEmbedder
 from services.file_ingestion import process_and_store_file
-from services.cross_encoder_reranker import CrossEncoderReranker
 from services.guardrails import GuardrailsValidator
 from services.langfuse_tracing import (
     flush as flush_langfuse,
@@ -426,7 +426,10 @@ def create_runtime_app(
                 endpoint=runtime.azure_openai_endpoint,
                 api_key=runtime.azure_openai_api_key,
                 api_version=runtime.azure_openai_api_version,
-                deployment=runtime.azure_openai_synthesis_deployment,
+                deployment=(
+                    runtime.azure_openai_synthesis_deployment
+                    or runtime.azure_openai_llm_deployment
+                ),
                 evaluator_deployment=evaluator_deployment,
             )
         synthesis_client = synthesizer

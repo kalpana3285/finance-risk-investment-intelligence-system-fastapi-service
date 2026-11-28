@@ -185,8 +185,7 @@ class QueryWorker:
                         else {}
                     ),
                 },
-            ):
-                with observation(
+            ), observation(
                     name="friis-research-query",
                     as_type="agent",
                     input={"content_captured": False},
@@ -199,7 +198,7 @@ class QueryWorker:
                         ),
                     },
                     trace_context=trace_context,
-                ) as trace:
+            ) as trace:
                     trace_created = trace is not None and trace_id is not None
                     if trace_created:
                         logger.info(
@@ -373,7 +372,7 @@ class QueryWorker:
                             high_priority=quality_threshold_failed,
                         ),
                     )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - email is optional and must not block handoff persistence
                     logger.warning(
                         "Human handoff email could not be sent",
                         extra={
@@ -404,7 +403,7 @@ class QueryWorker:
                 question
             ).sanitized_text
             scores = await self.result_evaluator(query_id, safe_question, result)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - evaluation failure triggers the configured safe fallback
             logger.warning(
                 "Query result quality evaluation failed",
                 extra={

@@ -12,31 +12,30 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Send
 
+from agents.control_plane import (
+    MAX_EVIDENCE_ITEMS,
+    MAX_SPECIALIST_ATTEMPTS,
+    MAX_WORKFLOW_CORRECTIONS,
+    AgentEvidence,
+    ControlPlaneError,
+    CorrectionMode,
+    DocumentRetrievalAgent,
+    OrchestrationResult,
+    QueryContext,
+    QueryPlan,
+    RiskPolicyAnalystAgent,
+    SpecialistResult,
+    SupervisorAgent,
+    SynthesisCorrectionState,
+    WorkflowPhase,
+    WorkflowTask,
+)
 from schemas import (
     AnswerContent,
     AnswerFinding,
     AnswerMetric,
     AnswerRisk,
     QueryStatus,
-)
-from agents.control_plane import (
-    MAX_SPECIALIST_ATTEMPTS,
-    MAX_WORKFLOW_CORRECTIONS,
-    MAX_EVIDENCE_ITEMS,
-    AgentEvidence,
-    ControlPlaneError,
-    CorrectionMode,
-    DocumentRetrievalAgent,
-    OrchestrationResult,
-    PortfolioMarketAnalystAgent,
-    QueryContext,
-    QueryPlan,
-    RiskPolicyAnalystAgent,
-    SpecialistResult,
-    SupervisorAgent,
-    WorkflowPhase,
-    SynthesisCorrectionState,
-    WorkflowTask,
 )
 
 
@@ -243,7 +242,7 @@ def compile_workflow(supervisor: SupervisorAgent):
             result = await supervisor._run_specialist(agent, specialist_context)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - convert specialist failures into safe workflow state
             return {"specialist_errors": {task.agent_name: type(exc).__name__}}
         return {"specialist_results": {task.agent_name: result}}
 
@@ -288,7 +287,7 @@ def compile_workflow(supervisor: SupervisorAgent):
             )
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - convert specialist failures into safe workflow state
             return {"specialist_errors": {task.agent_name: type(exc).__name__}}
         return {"specialist_results": {task.agent_name: result}}
 
@@ -472,7 +471,7 @@ def compile_workflow(supervisor: SupervisorAgent):
             )
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - convert specialist failures into safe workflow state
             return {
                 "phase": phase,
                 "specialist_errors": {target: type(exc).__name__},

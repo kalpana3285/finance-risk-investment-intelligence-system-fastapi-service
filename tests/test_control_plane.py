@@ -68,6 +68,8 @@ class FakeSynthesizer:
             else self.citation_id
         )
         return SynthesisResult(
+            question=context.question,
+            executive_summary="The supplied evidence addresses the question.",
             answer="The supplied evidence addresses the question.",
             citation_ids=(citation_id,),
             limitations=(),
@@ -130,21 +132,19 @@ def test_azure_synthesis_uses_langchain_and_validates_evidence(monkeypatch) -> N
             self.bound_options = None
             self.messages = None
 
-        def bind(self, **kwargs):
-            self.bound_options = kwargs
+        def with_structured_output(self, schema):
+            self.output_schema = schema
             return self
 
         async def ainvoke(self, messages):
             self.messages = messages
-            return SimpleNamespace(
-                content=json.dumps(
-                    {
-                        "answer": "The supplied policy supports this summary.",
-                        "citation_ids": ["policy:p1"],
-                        "limitations": [],
-                    }
-                )
-            )
+            return {
+                "question": "Summarize the policy evidence.",
+                "executive_summary": "The policy evidence supports this summary.",
+                "answer": "The supplied policy supports this summary.",
+                "citation_ids": ["policy:p1"],
+                "limitations": [],
+            }
 
     monkeypatch.setattr(control_plane, "AzureChatOpenAI", FakeChatModel)
     agent = AzureSynthesisAgent(
@@ -171,11 +171,11 @@ def test_azure_synthesis_uses_langchain_and_validates_evidence(monkeypatch) -> N
     assert agent._client.options["azure_deployment"] == "chat"
     assert agent._evaluator_client is agent._client
     assert agent._client.options["temperature"] == 0
-    assert agent._client.options["max_retries"] == 1
-    assert agent._client.bound_options == {"response_format": {"type": "json_object"}}
-    system_prompt = agent._client.messages[0].content
-    assert system_prompt == "Managed remote system prompt"
-    request_payload = json.loads(agent._client.messages[1].content)
+    assert agent._client.options["max_retries"] == 0
+    assert agent._client.output_schema is SynthesisResult
+    assert agent._client.messages[0].content == control_plane._SYNTHESIS_SYSTEM_INSTRUCTIONS
+    assert agent._client.messages[1].content == "Managed remote system prompt"
+    request_payload = json.loads(agent._client.messages[2].content)
     assert request_payload["question"] == "Summarize the policy evidence."
     assert request_payload["correction"] == "Use only supported claims."
     assert request_payload["evidence"][0]["citation_id"] == "policy:p1"
@@ -198,19 +198,17 @@ def test_azure_synthesis_rejects_citations_outside_supplied_evidence(
         def __init__(self, **kwargs) -> None:
             self.root_async_client = SimpleNamespace(close=lambda: None)
 
-        def bind(self, **kwargs):
+        def with_structured_output(self, schema):
             return self
 
         async def ainvoke(self, messages):
-            return SimpleNamespace(
-                content=json.dumps(
-                    {
-                        "answer": "Unsupported citation.",
-                        "citation_ids": ["untrusted:evidence"],
-                        "limitations": [],
-                    }
-                )
-            )
+            return {
+                "question": "Summarize the policy evidence.",
+                "executive_summary": "Unsupported summary.",
+                "answer": "Unsupported citation.",
+                "citation_ids": ["untrusted:evidence"],
+                "limitations": [],
+            }
 
     monkeypatch.setattr(control_plane, "AzureChatOpenAI", FakeChatModel)
     agent = AzureSynthesisAgent(
@@ -336,9 +334,9 @@ def test_planner_routes_structured_queries_to_authorized_data_specialist() -> No
     )
 
     assert "Portfolio / Market Analyst agent" in decision_plan.specialists
-    assert decision_plan.intent == "hybrid_risk_policy"
+    assert decision_plan.intent == "portfolio_analysis"
     assert "Portfolio / Market Analyst agent" in market_plan.specialists
-    assert market_plan.intent == "hybrid_market_analysis"
+    assert market_plan.intent == "market_analysis"
 
 
 def test_planner_escalates_advice_and_unsupported_metrics() -> None:
