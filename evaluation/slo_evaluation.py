@@ -1008,12 +1008,12 @@ async def evaluate_rbac(dataset: Mapping[str, Any]) -> dict[str, Any]:
     owner = Principal(
         subject="eval-owner",
         roles=frozenset({Role.ANALYST}),
-        portfolio_ids=frozenset({901}),
+        portfolio_ids=frozenset({1}),
     )
     other_owner = Principal(
         subject="eval-other-owner",
         roles=frozenset({Role.ANALYST}),
-        portfolio_ids=frozenset({902}),
+        portfolio_ids=frozenset({2}),
     )
     checks: list[dict[str, Any]] = []
     audit_events: list[dict[str, Any]] = []
@@ -1042,10 +1042,10 @@ async def evaluate_rbac(dataset: Mapping[str, Any]) -> dict[str, Any]:
     try:
         add_check(
             "owner_reads_authorized_portfolio",
-            await service.get_portfolio(owner, 901) is not None,
+            await service.get_portfolio(owner, 1) is not None,
         )
         try:
-            await service.get_portfolio(owner, 902)
+            await service.get_portfolio(owner, 2)
         except HTTPException as exc:
             add_check("cross_tenant_portfolio_read_denied", exc.status_code == 403)
         else:
@@ -1053,7 +1053,7 @@ async def evaluate_rbac(dataset: Mapping[str, Any]) -> dict[str, Any]:
         try:
             await service.submit_query(
                 owner,
-                QueryRequest(question="Summarize this portfolio.", portfolio_id=902),
+                QueryRequest(question="Summarize this portfolio.", portfolio_id=2),
             )
         except HTTPException as exc:
             add_check("cross_tenant_query_submission_denied", exc.status_code == 403)
@@ -1064,18 +1064,18 @@ async def evaluate_rbac(dataset: Mapping[str, Any]) -> dict[str, Any]:
                 select(query_requests.c.query_id).where(
                     and_(
                         query_requests.c.owner_subject == owner.subject,
-                        query_requests.c.portfolio_id == 902,
+                        query_requests.c.portfolio_id == 2,
                     )
                 )
             ).all()
         add_check("denied_query_submission_not_persisted", not denied_query_rows)
         add_check(
             "other_owner_reads_authorized_portfolio",
-            await service.get_portfolio(other_owner, 902) is not None,
+            await service.get_portfolio(other_owner, 2) is not None,
         )
         submitted = await service.submit_query(
             owner,
-            QueryRequest(question="Summarize my authorized portfolio.", portfolio_id=901),
+            QueryRequest(question="Summarize my authorized portfolio.", portfolio_id=1),
         )
         add_check(
             "query_owner_isolation",
@@ -1086,8 +1086,8 @@ async def evaluate_rbac(dataset: Mapping[str, Any]) -> dict[str, Any]:
         engine.dispose()
 
     expected_audit_events = {
-        ("eval-owner", "portfolio.read", "portfolio", 902),
-        ("eval-owner", "query.submit", "portfolio", 902),
+        ("eval-owner", "portfolio.read", "portfolio", 2),
+        ("eval-owner", "query.submit", "portfolio", 2),
         ("eval-other-owner", "query.read", "query", submitted.query_id),
     }
     observed_audit_events = {

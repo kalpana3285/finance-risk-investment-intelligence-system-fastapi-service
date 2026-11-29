@@ -1,0 +1,13 @@
+{
+  "dataset_name": "friis-golden-evaluation-v1.1.0",
+  "experiment_name": "FRIIS hosted golden dataset - 2026-11-28T17:05:23.825589Z",
+  "experiment_id": "55e537b9ef07f091",
+  "experiment_url": "https://us.cloud.langfuse.com/project/cmwbrczlo0487ad0kd3jn149g/experiments/results?baseline=55e537b9ef07f091",
+  "item_count": 50,
+  "results_count": 50,
+  "completed": 50,
+  "task_errors": 0,
+  "api_failed": 0,
+  "evaluator_failures": 0,
+  "skip_judge": false
+}

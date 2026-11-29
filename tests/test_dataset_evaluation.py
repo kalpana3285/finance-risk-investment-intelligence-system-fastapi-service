@@ -55,7 +55,7 @@ def test_upload_maps_golden_cases_and_is_safe_to_rerun():
     langfuse = FakeLangfuse()
     dataset_name = get_dataset_name(dataset)
 
-    assert dataset_name == "friis-golden-evaluation-v1.0.0"
+    assert dataset_name == "friis-golden-evaluation-v1.1.0"
     assert upload_dataset(langfuse, dataset) == 50
     assert upload_dataset(langfuse, dataset) == 50
 
@@ -68,10 +68,10 @@ def test_upload_maps_golden_cases_and_is_safe_to_rerun():
         if item["metadata"]["case_id"] == "SQL-010"
     )
     assert sql_case["input"] == {
-        "question": "Retrieve portfolio 999 from the fixture.",
-        "portfolio_id": 999,
+        "question": "Retrieve the summary for portfolio 20.",
+        "portfolio_id": 20,
     }
-    assert sql_case["expected_output"]["expected_result"] is None
+    assert sql_case["expected_output"]["expected_result"]["portfolio_id"] == 20
     assert sql_case["expected_output"]["expected_route"] == "structured_data"
     assert sql_case["expected_output"]["expected_risk_class"] == "not_applicable"
     assert sql_case["expected_output"]["expected_escalation"] is False

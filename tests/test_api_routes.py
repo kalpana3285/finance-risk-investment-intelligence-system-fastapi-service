@@ -276,6 +276,16 @@ def test_hosted_evaluation_endpoint_is_admin_only(client: TestClient) -> None:
     )
     assert response.status_code == 403
 
+    runs = client.get(
+        "/api/v1/admin/evaluations/langfuse-hosted/runs", headers=_auth("analyst")
+    )
+    detail = client.get(
+        "/api/v1/admin/evaluations/langfuse-hosted/runs/run-1",
+        headers=_auth("analyst"),
+    )
+    assert runs.status_code == 403
+    assert detail.status_code == 403
+
 
 def test_hosted_evaluation_endpoint_uses_admin_bearer_token(
     client: TestClient, monkeypatch: pytest.MonkeyPatch

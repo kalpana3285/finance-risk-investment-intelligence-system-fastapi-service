@@ -1,5 +1,32 @@
 # Hosted Langfuse dataset evaluation
 
+The admin **Dataset Evaluation** workspace reads runs and item-level evaluator
+scores from Langfuse. Its API endpoints are restricted to administrators:
+
+- `GET /api/v1/admin/evaluations/langfuse-hosted/runs` lists recent dataset runs.
+- `GET /api/v1/admin/evaluations/langfuse-hosted/runs/{run_id}?page=1&page_size=25`
+  returns run metrics and a paginated case result page.
+- `POST /api/v1/admin/evaluations/langfuse-hosted` runs the configured hosted
+  dataset and records an experiment.
+
+Thresholds are fractions in the range 0–1 and can be overridden through
+`FRIIS_EVALUATION_THRESHOLD_CORRECTNESS`, `..._FAITHFULNESS`,
+`..._ANSWER_RELEVANCE`, `..._USEFULNESS`, `..._CONTEXT_PRECISION`, and
+`..._CITATION_VALIDITY`. Defaults are 0.80, 0.90, 0.85, 0.75, 0.70, and 0.95.
+The dashboard uses the existing hosted judge scores and citation evaluator.
+Context precision stays N/A because the query API does not return the full
+retrieved candidate set. Unavailable metrics are not converted to zero or a
+pass, and a run with a required N/A metric cannot be marked PASS.
+
+Status logic is shared in the backend response: a run is INCOMPLETE when fewer
+than the declared dataset cases reach a terminal API result; FAIL when any
+available mandatory aggregate score is below threshold or an expected critical
+escalation is missed; WARNING when all cases finish but scores or case checks
+remain unavailable/non-blocking; PASS only when every mandatory metric is
+available and above threshold with no critical case failure; ERROR is shown
+when evaluation execution itself fails. RUNNING is shown while the UI's
+authorized run request is in progress. See `DASHBOARD_STATUS.md` for details.
+
 This runner is separate from `evaluation.slo_evaluation` and `evaluation.dataset_evaluation`:
 
 - `dataset_evaluation` uploads the local versioned manifest to Langfuse.
@@ -73,12 +100,12 @@ The query API also needs a continuously running query worker; a Vercel
 serverless invocation is not a durable worker process, so deploy the worker as
 a persistent service if it is not already hosted separately.
 
-The default hosted dataset name matches the current uploader (`friis-golden-evaluation-v1.0.0`). Override it if your Langfuse dataset has a different name:
+The default hosted dataset name matches the current uploader (`friis-golden-evaluation-v1.1.0`). Override it if your Langfuse dataset has a different name:
 
 ```bash
 FRIIS_EVALUATION_TOKEN='<Auth0 access token>' \
 uv run python -m evaluation.langfuse.dataset_runner \
-  --dataset-name friis-golden-evaluation-v1.0.0 \
+  --dataset-name friis-golden-evaluation-v1.1.0 \
   --api-url http://127.0.0.1:8000 \
   --report evaluation/reports/langfuse-hosted-run.json
 ```
@@ -88,7 +115,7 @@ Required environment variables are `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`,
 | Variable | Default | Meaning |
 |---|---:|---|
 | `LANGFUSE_HOST` | `https://cloud.langfuse.com` | Existing Langfuse uploader setting; `LANGFUSE_BASE_URL` is accepted as fallback |
-| `LANGFUSE_DATASET_NAME` | `friis-golden-evaluation-v1.0.0` | Hosted dataset name |
+| `LANGFUSE_DATASET_NAME` | `friis-golden-evaluation-v1.1.0` | Hosted dataset name |
 | `LANGFUSE_EXPERIMENT_NAME` | `FRIIS hosted golden dataset` | Experiment display name |
 | `FRIIS_EVALUATION_API_URL` | `http://127.0.0.1:8000` | API origin |
 | `FRIIS_EVALUATION_TIMEOUT_SECONDS` | `180` | Per-item submit-to-terminal timeout |
@@ -103,7 +130,7 @@ Example content-safe summary (values illustrative, not an evaluation result):
 
 ```json
 {
-  "dataset_name": "friis-golden-evaluation-v1.0.0",
+  "dataset_name": "friis-golden-evaluation-v1.1.0",
   "experiment_name": "FRIIS hosted golden dataset-2026-11-28T...",
   "experiment_id": "...",
   "experiment_url": "https://...",
@@ -121,7 +148,7 @@ The report file contains summary identifiers/counts only, not answer text, token
 
 ## Inspect results
 
-In Langfuse, open **Datasets → `friis-golden-evaluation-v1.0.0` → Experiments**, select the newest run, and compare individual dataset items and evaluator scores. Each task output contains the FRIIS `query_id`, `trace_id` and `trace_url`; open the trace URL to inspect the existing Supervisor/retrieval/synthesis trace. The SDK experiment trace is separate and carries the dataset-item association plus evaluator scores.
+In Langfuse, open **Datasets → `friis-golden-evaluation-v1.1.0` → Experiments**, select the newest run, and compare individual dataset items and evaluator scores. Each task output contains the FRIIS `query_id`, `trace_id` and `trace_url`; open the trace URL to inspect the existing Supervisor/retrieval/synthesis trace. The SDK experiment trace is separate and carries the dataset-item association plus evaluator scores.
 
 ## Tests
 

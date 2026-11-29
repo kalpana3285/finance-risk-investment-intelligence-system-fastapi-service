@@ -1,0 +1,15 @@
+{
+  "dataset_name": "friis-golden-evaluation-v1.1.0",
+  "experiment_name": "FRIIS hosted golden dataset - 2026-11-28T17:48:11.393895Z",
+  "experiment_id": "544c82190d4c5334",
+  "experiment_url": "https://us.cloud.langfuse.com/project/cmwbrczlo0487ad0kd3jn149g/experiments/results?baseline=544c82190d4c5334",
+  "model_version": "gpt-5-mini",
+  "prompt_version": 1,
+  "item_count": 50,
+  "results_count": 50,
+  "completed": 50,
+  "task_errors": 0,
+  "api_failed": 0,
+  "evaluator_failures": 0,
+  "skip_judge": false
+}

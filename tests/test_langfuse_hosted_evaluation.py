@@ -25,7 +25,7 @@ def _config(**overrides: Any) -> ExperimentConfig:
         "langfuse_public_key": "public-test",
         "langfuse_secret_key": "secret-test",
         "langfuse_host": "https://langfuse.example",
-        "dataset_name": "friis-golden-evaluation-v1.0.0",
+        "dataset_name": "friis-golden-evaluation-v1.1.0",
         "experiment_name": "test experiment",
         "api_url": "http://friis.test",
         "api_token": "auth0-test-token",
@@ -58,11 +58,11 @@ def _item(**overrides: Any) -> SimpleNamespace:
 def test_fetch_hosted_dataset_uses_configured_name_and_sdk_page_size():
     class FakeClient:
         def get_dataset(self, name, *, fetch_items_page_size):
-            assert name == "friis-golden-evaluation-v1.0.0"
+            assert name == "friis-golden-evaluation-v1.1.0"
             assert fetch_items_page_size == 50
             return SimpleNamespace(name=name, items=[_item()])
 
-    dataset = fetch_hosted_dataset(FakeClient(), "friis-golden-evaluation-v1.0.0")
+    dataset = fetch_hosted_dataset(FakeClient(), "friis-golden-evaluation-v1.1.0")
     assert len(dataset.items) == 1
 
 
@@ -152,6 +152,7 @@ async def test_judge_evaluator_fails_closed_without_citation_evidence():
         correctness = 0.9
         faithfulness = 0.95
         answer_relevance = 0.8
+        usefulness = 0.88
         risk_classification = "not_applicable"
 
     async def fake_judge(_client, **_kwargs):
@@ -165,6 +166,7 @@ async def test_judge_evaluator_fails_closed_without_citation_evidence():
     )
     by_name = {score.name: score for score in scores}
     assert by_name["correctness"].value == 0.9
+    assert by_name["usefulness"].value == 0.88
     assert by_name["faithfulness"].value == 0
     assert by_name["unsupported_claims_score"].value == 1
 
@@ -189,6 +191,7 @@ async def test_judge_compares_predicted_risk_to_hosted_label():
         correctness = 0.9
         faithfulness = 0.95
         answer_relevance = 0.8
+        usefulness = 0.88
         risk_classification = "high"
 
     async def fake_judge(_client, **_kwargs):
@@ -302,7 +305,7 @@ def test_hosted_experiment_records_partial_item_failures_and_repeat_runs(tmp_pat
 
     class FakeDataset:
         def __init__(self):
-            self.name = "friis-golden-evaluation-v1.0.0"
+            self.name = "friis-golden-evaluation-v1.1.0"
             self.items = [first_item, failed_item]
 
         def run_experiment(self, **kwargs):
@@ -331,7 +334,7 @@ def test_hosted_experiment_records_partial_item_failures_and_repeat_runs(tmp_pat
 
     class FakeLangfuse:
         def get_dataset(self, name, *, fetch_items_page_size):
-            assert name == "friis-golden-evaluation-v1.0.0"
+            assert name == "friis-golden-evaluation-v1.1.0"
             return FakeDataset()
 
         def flush(self):
@@ -358,7 +361,7 @@ def test_hosted_experiment_records_partial_item_failures_and_repeat_runs(tmp_pat
     assert first_run["task_errors"] == 1
     assert len(experiment_calls) == 2
     assert experiment_calls[0]["max_concurrency"] == 1
-    assert "friis-golden-evaluation-v1.0.0" in str(experiment_calls[0]["metadata"])
+    assert "friis-golden-evaluation-v1.1.0" in str(experiment_calls[0]["metadata"])
     assert report.exists()
     assert "generated_answer" not in report.read_text()
     assert client_calls == ["flush", "shutdown", "flush", "shutdown"]

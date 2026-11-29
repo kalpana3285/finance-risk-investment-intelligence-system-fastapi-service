@@ -28,6 +28,7 @@ class EvaluatorSummary(BaseModel):
     correctness: float = Field(ge=0, le=1)
     faithfulness: float = Field(ge=0, le=1)
     answer_relevance: float = Field(ge=0, le=1)
+    usefulness: float = Field(ge=0, le=1)
     risk_classification: str
 
 
@@ -237,6 +238,7 @@ def create_llm_judge_evaluator(judge_client: Any, deployment: str, judge_case_fn
                 correctness=scores.correctness,
                 faithfulness=scores.faithfulness,
                 answer_relevance=scores.answer_relevance,
+                usefulness=scores.usefulness,
                 risk_classification=scores.risk_classification,
             )
             citation_evidence_present = any(
@@ -249,6 +251,7 @@ def create_llm_judge_evaluator(judge_client: Any, deployment: str, judge_case_fn
                 Evaluation(name="correctness", value=validated.correctness, comment="Managed FRIIS rubric judge; uses only this item's expected rubric/result and API evidence."),
                 Evaluation(name="faithfulness", value=faithfulness, comment="Scored against returned cited excerpts only; forced to 0 when the API returns no evidence metadata."),
                 Evaluation(name="answer_relevance", value=validated.answer_relevance, comment="Managed FRIIS rubric judge."),
+                Evaluation(name="usefulness", value=validated.usefulness, comment="Managed FRIIS rubric judge; reuses the existing JudgeScores schema."),
                 Evaluation(name="unsupported_claims_score", value=1.0 - faithfulness, comment="Derived proxy (1 − faithfulness), not an independent claim count."),
                 Evaluation(name="context_precision_status", value="unavailable_raw_retrieval_context_not_exposed", data_type="CATEGORICAL", comment="The API does not expose all retrieved chunks, so precision over the full retrieval set cannot be measured."),
             ]

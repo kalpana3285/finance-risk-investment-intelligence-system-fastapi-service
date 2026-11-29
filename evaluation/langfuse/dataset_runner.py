@@ -19,6 +19,7 @@ from evaluation.langfuse.evaluators import (
     deterministic_evaluator,
 )
 from evaluation.langfuse.task import create_task
+from prompts.catalog import get_prompt
 
 logger = logging.getLogger("friis.langfuse_experiment")
 
@@ -34,6 +35,7 @@ def run_hosted_experiment(
     judge_client = None
     try:
         dataset = fetch_hosted_dataset(langfuse, config.dataset_name)
+        evaluator_prompt = get_prompt("finance-rag-evaluator") if not skip_judge else None
         evaluator_list = [deterministic_evaluator]
         if not skip_judge:
             judge_client = AsyncAzureOpenAI(
@@ -64,6 +66,9 @@ def run_hosted_experiment(
                     "dataset_name": config.dataset_name,
                     "api_origin": config.api_url,
                     "judge_enabled": str(not skip_judge).lower(),
+                    "judge_deployment": config.judge_deployment if not skip_judge else None,
+                    "evaluator_prompt_name": evaluator_prompt.get("name") if evaluator_prompt else None,
+                    "evaluator_prompt_version": evaluator_prompt.get("version") if evaluator_prompt else None,
                     "run_started_at": datetime.now(UTC).isoformat(),
                     "context_precision": "unavailable: raw retrieved chunks are not exposed by API",
                 },
@@ -82,6 +87,8 @@ def run_hosted_experiment(
             "experiment_name": getattr(run, "run_name", config.experiment_name),
             "experiment_id": getattr(run, "experiment_id", None),
             "experiment_url": getattr(run, "experiment_url", None),
+            "model_version": config.judge_deployment if not skip_judge else None,
+            "prompt_version": evaluator_prompt.get("version") if evaluator_prompt else None,
             "item_count": len(dataset.items),
             "results_count": len(outputs),
             "completed": sum(status in {"completed", "needs_clarification", "escalated"} for status in statuses),

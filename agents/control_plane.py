@@ -127,7 +127,27 @@ _DECISION_TERMS = re.compile(
 _DOCUMENT_TERMS = re.compile(
     r"\b(policy|compliance|regulat|basel|strategy|framework|guideline|"
     r"document|procedure|guide|concentration|limit|cap|issuer|prohibited|"
-    r"threshold)\w*\b",
+    r"threshold)\w*\b|"
+    r"\b(?:asset allocation|aggressive growth|balanced growth|"
+    r"income focus|capital preservation|diversification|"
+    r"sector concentration|rebalancing|threshold drift|"
+    r"single issuer limit|alternatives cap|market risk|"
+    r"credit risk|liquidity risk|var|dv01|herfindahl|hhi|"
+    r"credit tier|lcr|liquidity coverage ratio|"
+    r"illiquid asset cap|stress test|gfc 2008|"
+    r"covid-19 shock|rate shock|risk escalation|market trend|rsi|"
+    r"moving average|obv|yield curve|gdp|cpi|pmi|stagflation|"
+    r"soft landing|fundamental analysis|dcf|conviction rating|"
+    r"strong buy|esg|controversy score|equity research note|"
+    r"sharpe ratio|sortino ratio|alpha|beta|calmar ratio|"
+    r"tracking error|information ratio|drawdown|recovery target|"
+    r"benchmark|ewma|garch|cvar|attribution|"
+    r"brinson-hood-beebower|bhb|pip|basel iii|basel iv|cet1|at1|"
+    r"tier 2 capital|capital adequacy|rwa|risk-weighted assets|irb|"
+    r"output floor|frtb|sbm|ima|nsfr|net stable funding ratio|ccyb|"
+    r"g-sib|pillar 1|pillar 2|pillar 3|risk scoring methodology|"
+    r"composite risk score|risk tier|tier 1|tier 2|tier 3|tier 4|"
+    r"tier 5|escalation_flag|approval threshold)\b",
     re.IGNORECASE,
 )
 _UNSUPPORTED_METRICS = re.compile(

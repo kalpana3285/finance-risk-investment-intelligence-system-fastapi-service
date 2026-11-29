@@ -25,7 +25,9 @@ from fastapi import (
 
 from agents.control_plane import QueryContext, QueryPlanner
 from evaluation.langfuse.config import ExperimentConfig
+from evaluation.langfuse.dashboard import get_dataset_run, list_dataset_runs
 from evaluation.langfuse.dataset_runner import run_hosted_experiment
+from schemas.evaluation import EvaluationDashboardResponse, EvaluationRunsResponse
 from schemas import (
     AgentAskResponse,
     ErrorResponse,
@@ -160,6 +162,103 @@ async def run_langfuse_hosted_evaluation(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Hosted dataset evaluation is not configured on this service.",
+        ) from exc
+
+
+@router.get(
+    "/api/v1/admin/evaluations/langfuse-hosted/runs",
+    tags=["Evaluation"],
+    summary="List recent hosted dataset evaluation runs",
+    response_model=EvaluationRunsResponse,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+)
+async def list_langfuse_hosted_evaluation_runs(
+    principal: AdminPrincipal,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=512)] = None,
+) -> dict[str, object]:
+    """List recent runs for the configured dataset; only admins can inspect them."""
+    del principal
+    try:
+        config = ExperimentConfig.from_environment(
+            require_judge=False,
+            require_api_token=False,
+        )
+        return await asyncio.to_thread(
+            list_dataset_runs,
+            config,
+            limit=limit,
+            cursor=cursor,
+        )
+    except (RuntimeError, ValueError) as exc:
+        logger.error(
+            "Hosted Langfuse evaluation dashboard is not configured",
+            extra={"error_type": type(exc).__name__},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Hosted evaluation results are not configured on this service.",
+        ) from exc
+    except Exception as exc:
+        logger.exception(
+            "Could not list hosted Langfuse evaluation runs",
+            extra={"error_type": type(exc).__name__},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Hosted evaluation runs could not be loaded.",
+        ) from exc
+
+
+@router.get(
+    "/api/v1/admin/evaluations/langfuse-hosted/runs/{run_id}",
+    tags=["Evaluation"],
+    summary="Read a hosted dataset evaluation run and its cases",
+    response_model=EvaluationDashboardResponse,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+)
+async def get_langfuse_hosted_evaluation_run(
+    run_id: Annotated[str, Path(min_length=1, max_length=128)],
+    principal: AdminPrincipal,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 25,
+) -> dict[str, object]:
+    """Return metrics and a paginated case page for a Langfuse experiment."""
+    del principal
+    try:
+        config = ExperimentConfig.from_environment(
+            require_judge=False,
+            require_api_token=False,
+        )
+        return await asyncio.to_thread(
+            get_dataset_run,
+            config,
+            run_id,
+            page=page,
+            page_size=page_size,
+        )
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Evaluation run was not found for the configured dataset.",
+        ) from exc
+    except (RuntimeError, ValueError) as exc:
+        logger.error(
+            "Hosted Langfuse evaluation dashboard is not configured",
+            extra={"error_type": type(exc).__name__},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Hosted evaluation results are not configured on this service.",
+        ) from exc
+    except Exception as exc:
+        logger.exception(
+            "Could not load hosted Langfuse evaluation run",
+            extra={"error_type": type(exc).__name__},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Hosted evaluation details could not be loaded.",
         ) from exc
     except Exception as exc:
         logger.exception(

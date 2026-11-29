@@ -8,7 +8,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-DEFAULT_DATASET_NAME = "friis-golden-evaluation-v1.0.0"
+DEFAULT_DATASET_NAME = "friis-golden-evaluation-v1.1.0"
 DEFAULT_EXPERIMENT_NAME = "FRIIS hosted golden dataset"
 
 
@@ -36,6 +36,7 @@ class ExperimentConfig:
         cls,
         *,
         require_judge: bool = True,
+        require_api_token: bool = True,
         overrides: dict[str, object] | None = None,
     ) -> ExperimentConfig:
         project_root = Path(__file__).resolve().parents[2]
@@ -53,7 +54,7 @@ class ExperimentConfig:
             "api_url": os.getenv(
                 "FRIIS_EVALUATION_API_URL", "http://127.0.0.1:8000"
             ),
-            "api_token": os.getenv("FRIIS_EVALUATION_TOKEN"),
+            "api_token": os.getenv("FRIIS_EVALUATION_TOKEN") or "",
             "timeout_seconds": float(
                 os.getenv("FRIIS_EVALUATION_TIMEOUT_SECONDS", "180")
             ),
@@ -74,12 +75,9 @@ class ExperimentConfig:
         if overrides:
             values.update({key: value for key, value in overrides.items() if value is not None})
 
-        required = [
-            "langfuse_public_key",
-            "langfuse_secret_key",
-            "dataset_name",
-            "api_token",
-        ]
+        required = ["langfuse_public_key", "langfuse_secret_key", "dataset_name"]
+        if require_api_token:
+            required.append("api_token")
         if require_judge:
             required.extend(
                 ["azure_endpoint", "azure_api_key", "azure_api_version", "judge_deployment"]
