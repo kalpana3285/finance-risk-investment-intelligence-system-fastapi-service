@@ -3,6 +3,37 @@
 The API uses Auth0 access tokens and a SQLAlchemy-backed service. Start from this
 directory so the local SQLite URL and `.env` file resolve predictably.
 
+## Run FRIIS locally
+
+FRIIS has a FastAPI backend and a React frontend. Configure the backend `.env`
+with Auth0, database, Azure OpenAI, and Langfuse settings as described below.
+Use PostgreSQL with `pgvector` and set `FRIIS_QUERY_WORKER_ENABLED=true` to
+process research requests. Enable `FRIIS_INGESTION_WORKER_ENABLED=true` if you
+also want background document ingestion.
+
+From this backend directory, install dependencies and start the API:
+
+```bash
+uv sync --group dev
+uv run uvicorn main:app --reload --host 127.0.0.1 --port 8000
+```
+
+In the sibling `finance-risk-investment-intelligence-system-react` repository,
+configure `.env.local` with the same Auth0 API audience and leave
+`VITE_API_BASE_URL` blank. Vite proxies `/api` and `/health` to port 8000. Start
+the UI from that directory:
+
+```bash
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173` and sign in. The API is at
+`http://127.0.0.1:8000`, and interactive API documentation is at
+`http://127.0.0.1:8000/docs`. Add the local frontend URL to the Auth0 callback,
+logout, and web-origin allowlists. Keep the backend process running while using
+the UI; local query and ingestion workers run in that process.
+
 1. Copy `.env.example` to `.env`.
 2. Set `FRIIS_AUTH0_DOMAIN` to the Auth0 tenant or custom domain, without a path.
 3. Set `FRIIS_AUTH0_API_AUDIENCE` to the exact Identifier configured for the Auth0
@@ -90,6 +121,30 @@ the corresponding origins to Allowed Web Origins. In Swagger, select **Authorize
 and sign in through Auth0. The flow requests the configured
 `FRIIS_AUTH0_API_AUDIENCE`; the API continues to validate the returned Auth0 token.
 
+### Get an evaluation access token from Swagger
+
+1. Open the local Swagger UI at `http://localhost:8000/docs` or the deployed
+   API's `/docs` page, then open the browser developer tools and select
+   **Network**.
+2. In Swagger, click **Authorize**, sign in through Auth0, and complete the
+   authorization. This is a public-client PKCE flow: it uses the configured
+   `client_id` and does not use or reveal a `client_secret`.
+3. In Network, select the `POST /auth/token` request and inspect its **Response**
+   or **Preview**. Copy the `access_token` value from the JSON response. The
+   configured audience is sent in the token exchange form; it is not a query
+   parameter on the request URL.
+4. Set that value as `FRIIS_EVALUATION_TOKEN` in the terminal where you run the
+   hosted evaluation, as shown below. Treat it as a password: do not paste it
+   into source files, commit it, or share screenshots containing it. If exposed,
+   treat it as compromised, obtain a fresh token, and follow your Auth0
+   administrator's process for revoking the associated session or credentials.
+
+![Swagger authorization and browser Network preview showing the token response with the bearer value redacted](docs/images/swagger-auth0-token-preview.png)
+
+**Golden dataset run result** (evaluation token redacted):
+
+![Langfuse hosted golden dataset evaluation completed with 50 results, no task errors, and no API failures](docs/images/golden-dataset-run.png)
+
 ## Deploying the API to Vercel
 
 Create a second Vercel project for this repository; keep the frontend project
@@ -127,13 +182,24 @@ fetch prompts while the FastAPI module loads, so missing Langfuse credentials,
 unreachable Langfuse, or missing prompts can prevent every route (including
 `/health`) from starting and appear as a Vercel function invocation failure.
 
-After deploying, set `VITE_API_BASE_URL` in the frontend Vercel project to this
-backend's HTTPS deployment URL and redeploy the frontend. The backend currently
+After deploying, set `VITE_API_BASE_URL` in the frontend's hosting/build
+environment to this backend's HTTPS deployment URL and rebuild the frontend.
+For GitHub Pages, configure it in the `github-pages` GitHub Actions environment;
+for a Vercel-hosted frontend, configure it in that Vercel project. The backend currently
 stores research and ingestion requests in PostgreSQL for separate polling
 workers. Vercel Functions are not a durable always-on worker process, so run
 the query/ingestion workers as a separate long-running service against the same
 database; do not rely on enabling the in-process worker flags in the Vercel
 project to continuously drain those queues.
+
+Deploy the frontend and backend independently. Set the backend's
+`FRIIS_CORS_ALLOW_ORIGINS` to the frontend's exact origin (for example,
+`https://kalpana3285.github.io`, without the repository path), and set the
+frontend's `VITE_API_BASE_URL` to the backend HTTPS origin without `/docs` or an
+API path. Rebuild/redeploy after changing environment variables. Verify the API
+at `<backend-origin>/health`; open `<backend-origin>/docs` for interactive API
+documentation. Configure Auth0 callback and logout URLs to the full frontend
+URL, including the repository path for GitHub Pages.
 
 9. The backend also includes a read-only tool-enabled finance agent. When Azure
 OpenAI LLM settings are configured, the app exposes `GET /api/v1/agent/ask` to
@@ -374,8 +440,9 @@ The versioned 50-case evaluation set is in
 contains 15 policy/RAG, 10 portfolio/SQL, 10 hybrid-risk, 10 high-risk decision,
 and 5 escalation cases, along with source references, answer rubrics, escalation
 expectations, and a deterministic synthetic SQL fixture with expected results.
-The runner loads the fixture into an isolated in-memory SQLite database; do not
-copy its synthetic rows into a shared or production database. The set is marked
+The SLO runner uses an isolated in-memory SQLite database for offline checks;
+do not copy its synthetic rows into a shared or production database. Its online
+checks also submit cases to the authenticated query API. The set is marked
 `draft_requires_domain_review`: have policy and risk stakeholders verify the
 labels and expected behavior before using it for acceptance claims.
 
@@ -391,14 +458,40 @@ correctness, answer relevance, usefulness, and context precision. Risk
 classification accuracy is an exact comparison with the golden expected label,
 not a self-reported judge score.
 
-To run evaluations in Langfuse, upload the labeled dataset with
-`python -m evaluation.dataset_evaluation`, then run your Langfuse evaluator
-against that versioned dataset. Supply the case's `answer_rubric`,
+To upload or update the labeled golden dataset in Langfuse, configure
+`LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in `.env`, then run this from
+the backend directory:
+
+```bash
+uv run python -m evaluation.dataset_evaluation
+```
+
+This command uploads the cases; it does not run them through FRIIS. To execute
+the cases and score them with the configured evaluators, use the Langfuse-hosted
+dataset command below. Supply the case's `answer_rubric`,
 `required_evidence`, `expected_result` (when present), and
 `expected_risk_class` alongside the generated status, answer, and cited
 excerpts. The prompt contracts are versioned in
 [`prompts/catalog.py`](./prompts/catalog.py); keep the expected risk label as a
 comparison target, not an instruction to copy.
+
+### Run the local SLO evaluation
+
+Start the API with `FRIIS_QUERY_WORKER_ENABLED=true`, approved Azure deployments,
+and a valid Auth0 token with access to the fixture portfolios. From this backend
+directory, run:
+
+```bash
+FRIIS_EVALUATION_TOKEN='<Auth0 access token>' \
+uv run python -m evaluation.slo_evaluation --api-url http://127.0.0.1:8000
+```
+
+The runner performs offline checks against the in-memory fixture and online
+checks against the API. It writes a report under `evaluation/reports/`. Use the
+local API URL when you want the offline fixture checks; those checks do not
+populate or modify the application database.
+
+### Run the Langfuse-hosted dataset
 
 To execute the dataset hosted in Langfuse through the live authenticated FRIIS
 query API, use the separate SDK experiment runner documented in
@@ -408,20 +501,23 @@ SLO runner or the dataset uploader.
 Administrators can also launch a run from the UI sidebar, which calls
 `POST /api/v1/admin/evaluations/langfuse-hosted`.
 
-To run it:
+Configure Langfuse credentials, Azure judge settings, and
+`FRIIS_EVALUATION_TOKEN` in `.env` or the process environment. Start the API
+with its query worker enabled, then run from this backend directory:
 
-1. Review the golden labels with domain stakeholders. The runner seeds an
-   isolated in-memory SQLite database from the fixture; it does not require
-   loading fixture rows into another database.
-2. Start the API with the query worker enabled and its approved Azure
-   deployments configured. Use an evaluation bearer token with the roles and
-   portfolio scope needed for the fixture cases.
-3. From this `backend` directory, set `FRIIS_EVALUATION_TOKEN` in the process
-   environment, then run:
+```bash
+FRIIS_EVALUATION_TOKEN='<Auth0 access token>' \
+uv run python -m evaluation.langfuse.dataset_runner \
+  --dataset-name friis-golden-evaluation-v1.1.0 \
+  --api-url http://127.0.0.1:8000
+```
 
-   ```sh
-   python -m evaluation.slo_evaluation --api-url http://127.0.0.1:8000
-   ```
+This runner creates a Langfuse experiment and sends items to the live API using
+real application records; it is separate from the local fixture-backed SLO
+checks. Replace the API URL with the cloud HTTPS origin to target a deployed
+environment, and ensure a long-running query worker is operating against that
+environment's database. Review dataset labels with domain stakeholders before
+using results as acceptance claims.
 
 The runner evaluates deterministic planner routes, structured-agent evidence
 against the fixture in an isolated in-memory SQLite database, cross-tenant
